@@ -26,6 +26,20 @@ bluetooth_proxy:
   active: true
 ```
 
+# Ring buying advice
+Get a R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user, or an R09 if you need a skin temperature sensor.
+
+| Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Speclial Feature | Comments|
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| **R02 / R03** | ✅ | ❌ | - | - |
+| **R06** | ✅ | ❌ | Higher water resistance | Bigger shell, less comfortable |
+| **R08** | ✅ | ✅ | Touch sensor (tap & swipe gestures) | **Personal favorite** for Home Assistant automation. |
+| **R09** | ✅ | ✅ | concave shape | I personally dislike the concave shape. |
+| **R10** | ✅  | ❓ *(Unclear)* | None *(Assumed)* | Supposedly identical to R09 | Untested. |
+| **R12** | ✅ | ❓ | Small LCD screen | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
+
+Be VERY careful which listing you buy on AliExpress. Do not trust the model number alone. You want a listing that either explicitly says Colmi brand, or mentions the QRing app. (Check the user manual PDF. It will have a QR code for the app. This integration supports QRing rings, not JRing/Smarthealth/RWFit clones). Most listings are clones with poorly translated apps and no support in 3rd party apps.
+
 # Setup
 
 Install HACS. Add this repo to your Custom Repositories. Install "Colmi Ring" from the HACS list.
