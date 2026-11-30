@@ -206,11 +206,19 @@ _REALTIME_STOP_PAYLOAD = bytearray([0x06, 0x04])
 REALTIME_STREAM_MIN_DURATION_S = 10
 REALTIME_STREAM_MAX_DURATION_S = 65535
 
-#: Division applied to the raw s16 axes to turn them into g. Unknown until
-#: calibrated from a field capture; 1.0 keeps samples in raw units, and the
-#: at-rest magnitude that ``MotionManager`` logs names the number to set
-#: here (a ring at rest must read a median magnitude of ~1 g).
-REALTIME_ACCEL_LSB_PER_G = 1.0
+#: Division applied to the raw s16 axes to turn them into g.
+#:
+#: Calibrated on a real R09 (field log 2026-11-29): two at-rest samples, one
+#: read during the link handshake (raw ``c1 ff f2 00 2d 00`` = -63, 242, 45)
+#: and one the ring emitted spontaneously between sessions (raw ``c4 ff 59 ff
+#: 92 00`` = -60, -167, 146), divided by this value give magnitudes of 0.99 g
+#: and 0.90 g - the ~1 g gravity floor a resting accelerometer must show. So
+#: the stream carries gravity unstripped, and 256 LSB/g is the scale that
+#: puts a ring at rest at ~1 g (consistent with the LIS3DH the ring0 firmware
+#: notes identify: +/-8 g at 10-bit full scale = 256 LSB/g, a clean power of
+#: two). A still ring near-stops emitting, so the occasional all-zero frame is
+#: a status ack (no sample), not gravity removed.
+REALTIME_ACCEL_LSB_PER_G = 256.0
 
 
 def get_realtime_stream_start_packet(duration_s: int) -> bytearray:

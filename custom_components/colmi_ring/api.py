@@ -1378,9 +1378,7 @@ class _RingConnection:
         """
         self.touch_motion()
         if realtime:
-            start = motion.get_realtime_stream_start_packet(
-                _REALTIME_STREAM_DURATION_S
-            )
+            start = motion.get_realtime_stream_start_packet(_REALTIME_STREAM_DURATION_S)
         else:
             start = motion.get_raw_start_packet()
         LOGGER.debug(
@@ -3218,9 +3216,7 @@ class ColmiRingApiClient:
         realtime = self._motion_stream_realtime
         # Which command byte carries this ring's stream: the session listens
         # on it, and the closing log line counts the stream by it.
-        stream_cmd = (
-            motion.CMD_REALTIME_STREAM if realtime else motion.CMD_RAW_MODE
-        )
+        stream_cmd = motion.CMD_REALTIME_STREAM if realtime else motion.CMD_RAW_MODE
         async with self._link.hold(
             "motion stream", exclusive=True, wait_s=STREAM_LOCK_WAIT_S
         ) as conn:
@@ -3241,7 +3237,9 @@ class ColmiRingApiClient:
             conn.add_listener(stream_cmd, listener)
             conn.touch_motion()
             await conn.start_motion_stream(realtime=realtime)
-            watchdog = asyncio.create_task(self._watch_stream(session))
+            watchdog = asyncio.create_task(
+                self._watch_stream(session, realtime=realtime)
+            )
             try:
                 # Every exit path (including an exception raised inside the
                 # body) runs the teardown below while the lease still holds
@@ -3869,7 +3867,9 @@ class ColmiRingApiClient:
 
         return listener
 
-    async def _watch_stream(self, session: MotionSession) -> None:
+    async def _watch_stream(
+        self, session: MotionSession, *, realtime: bool = False
+    ) -> None:
         """
         Close the session if the link drops or the stream stops reporting.
 
@@ -3877,6 +3877,17 @@ class ColmiRingApiClient:
         waiting for the next sweep, so a dropped link is noticed (and retried)
         within a second instead of up to :data:`_STREAM_WATCHDOG_S` later -
         relevant when the ring is dropped by something else on the link.
+
+        The silence sweep only guards the ``0xA1`` RAW stream. The R09-family
+        timed raw stream (``realtime``) is motion-gated: field captures
+        (2026-11-29) show it deliver ~20 Hz under the arm but fall to a couple
+        of packets when still, so silence on this firmware is "the hand is
+        quiet", not a dead session, and the 30 s ``silent`` close would tear a
+        healthy stream down every time the ring stops moving. ``0xA1`` keeps
+        the sweep because a RAW stream that goes silent really is dead: a ring
+        that answers the command but never yields a sample is the failure that
+        looks like a silent ring, and without it the session would sit open
+        forever publishing nothing.
         """
         while True:
             dead_waiter = asyncio.ensure_future(session.conn.dead.wait())
@@ -3892,6 +3903,11 @@ class ColmiRingApiClient:
             if session.conn.dead.is_set():
                 session.request_stop("disconnected")
                 return
+            if realtime:
+                # Silence is this stream's resting state, not a fault; only a
+                # dropped link ends it (checked above). The ring's own duration
+                # timer is the backstop for a session the user forgot to stop.
+                continue
             last = session.conn.last_motion
             if (
                 last is not None

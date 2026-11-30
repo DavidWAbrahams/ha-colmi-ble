@@ -101,7 +101,11 @@ def check_frames() -> None:
 
     stop = motion.get_realtime_stream_stop_packet()
     # 69 06 04 ... - start type 6, action stop; the verified stop.
-    check("stop is 69 06 04", stop[0] == 0x69 and stop[1] == 0x06 and stop[2] == 0x04, stop.hex())  # noqa: E501
+    check(
+        "stop is 69 06 04",
+        stop[0] == 0x69 and stop[1] == 0x06 and stop[2] == 0x04,
+        stop.hex(),
+    )  # noqa: E501
     check("stop length 16", len(stop) == 16, str(len(stop)))
     check("stop checksum", stop[-1] == _checksum(stop), stop.hex())
 
@@ -140,27 +144,48 @@ def _frame(
 def check_decode() -> None:
     """The type-13 sample decode: positives, negatives, bounds, rejection."""
     print("decode:")
-    sample = motion.parse_realtime_accel_packet(
-        _frame(ax=1000, ay=-1000, az=20000)
-    )
+    scale = motion.REALTIME_ACCEL_LSB_PER_G
+    sample = motion.parse_realtime_accel_packet(_frame(ax=1000, ay=-1000, az=20000))
     check("sample parsed", sample is not None)
     if sample is not None:
-        # Raw units until REALTIME_ACCEL_LSB_PER_G is calibrated (== 1.0).
-        check("x wire order", abs(sample.x - 1000.0) < 1e-9, str(sample.x))
-        check("y negative", abs(sample.y + 1000.0) < 1e-9, str(sample.y))
-        check("z large positive", abs(sample.z - 20000.0) < 1e-9, str(sample.z))
+        # Raw s16 counts divided by the calibrated scale (256 LSB/g) to g.
+        check("x wire order", abs(sample.x - 1000.0 / scale) < 1e-9, str(sample.x))
+        check("y negative", abs(sample.y + 1000.0 / scale) < 1e-9, str(sample.y))
+        check(
+            "z large positive",
+            abs(sample.z - 20000.0 / scale) < 1e-9,
+            str(sample.z),
+        )
 
     edge = motion.parse_realtime_accel_packet(_frame(ax=-32768, ay=32767, az=0))
-    check("s16 extremes", edge is not None and edge.x == -32768.0 and edge.y == 32767.0, "")  # noqa: E501
+    check(
+        "s16 extremes",
+        edge is not None and edge.x == -32768.0 / scale and edge.y == 32767.0 / scale,
+        "" if edge is None else f"{edge.x}, {edge.y}",
+    )
+    # The calibrated scale is what puts a resting ring (raw magnitude ~256)
+    # at ~1 g rather than the raw ~254 the uncalibrated 1.0 reported.
+    at_rest = motion.parse_realtime_accel_packet(_frame(ax=-63, ay=242, az=45))
+    check(
+        "at-rest magnitude ~1 g",
+        at_rest is not None and abs(at_rest.magnitude_g - 0.993) < 0.01,
+        "" if at_rest is None else f"{at_rest.magnitude_g:.3f} g",
+    )
 
     # Wrong command byte (an HR reply on the same channel) is rejected.
     hr = bytearray(_frame(ax=5, ay=5, az=5))
     hr[1] = 0x01  # HR real-time type, not 13
     check("rejects HR packet", motion.parse_realtime_accel_packet(hr) is None)
     # Wrong type 14 (SpO2 pair) is not consumed as motion.
-    check("rejects type 14", motion.parse_realtime_accel_packet(_frame(ptype=0x0E)) is None)  # noqa: E501
+    check(
+        "rejects type 14",
+        motion.parse_realtime_accel_packet(_frame(ptype=0x0E)) is None,
+    )  # noqa: E501
     # A truncated frame must not raise on the hot path.
-    check("rejects short frame", motion.parse_realtime_accel_packet(bytearray([0x69, 0x0D, 0x00])) is None)  # noqa: E501
+    check(
+        "rejects short frame",
+        motion.parse_realtime_accel_packet(bytearray([0x69, 0x0D, 0x00])) is None,
+    )  # noqa: E501
 
 
 def check_gate() -> None:
