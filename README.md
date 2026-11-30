@@ -29,7 +29,7 @@ bluetooth_proxy:
 Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user, or an R09 if you need a skin temperature sensor.
 
 | Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature | Comments |
-| :--- | :---: | :---: | :--- | :--- |
+| :--- | :---: | :---: | :--- | :--- | :--- |
 | R02 / R03 | ✅ | ❌ | 1hz | - | - |
 | R06 | ✅ | ❌ | 1hz | Higher water resistance | Bigger shell, less comfortable |
 | R08 | ✅ | ✅ | 1hz | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
