@@ -283,13 +283,14 @@ class ColmiRingSensor(ColmiRingEntity, SensorEntity):
     # carries that capability.
     _CAPABILITY_KEY_BY_SENSOR: ClassVar[dict[str, str]] = {
         "hrv": "supports_hrv",
+        "stress": "supports_stress",
         "skin_temperature": "supports_temperature",
     }
 
     @property
     def available(self) -> bool:
         """
-        Gate capability-dependent sensors (HRV, skin temperature) on the ring.
+        Gate capability-dependent sensors (HRV, stress, skin temp) on the ring.
 
         Only a definite ``False`` from the matching ``supports_*`` flag hides the
         sensor. A Yucheng ring sources these from its own history stream and never

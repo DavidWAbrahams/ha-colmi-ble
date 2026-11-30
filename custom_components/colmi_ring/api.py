@@ -2564,6 +2564,11 @@ class ColmiRingApiClient:
         # answer that the Monitor SpO2 switch shows.
         supports_blood_oxygen: bool | None = None
         spo2_monitoring: bool | None = None
+        # Capability gate for stress (the 0x37 history) from mSupportPressure:
+        # True/False once the ring answers command 1, None while unknown. A
+        # definite False skips the 0x37 read so the Stress sensor hides instead
+        # of probing a feature the firmware lacks.
+        supports_stress: bool | None = None
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             try:
                 settings = await conn.get_hr_log_settings()
@@ -2641,6 +2646,10 @@ class ColmiRingApiClient:
                 caps.get("mSupportBloodOxygen"), bool
             ):
                 supports_blood_oxygen = caps["mSupportBloodOxygen"]
+            if isinstance(caps, dict) and isinstance(
+                caps.get("mSupportPressure"), bool
+            ):
+                supports_stress = caps["mSupportPressure"]
             await asyncio.sleep(0.5)
             # A ring that does not answer the HR log must not fail the whole
             # poll: every query above tolerates silence, and a firmware that
@@ -2728,8 +2737,11 @@ class ColmiRingApiClient:
             # so the log is re-read only when that slot changes and the
             # cached newest sample is reported in between. This stays after
             # the clock sync above: the stress log carries no timestamps of
-            # its own, so its slots are anchored to UTC midnight.
-            stress_value, stress_timestamp = await self._async_stress_reading(conn)
+            # its own, so its slots are anchored to UTC midnight. Rings whose
+            # capability bit rules out stress are never probed.
+            stress_value, stress_timestamp = await self._async_stress_reading(
+                conn, enabled=supports_stress is not False
+            )
 
             # The HRV history log rides the same 30-min slot grid, and when
             # the ring's all-day HRV monitoring is on its newest sample is
@@ -2784,6 +2796,7 @@ class ColmiRingApiClient:
             "hrv": hrv_value,
             "hrv_timestamp": hrv_timestamp,
             "hrv_monitoring": hrv_monitoring,
+            "supports_stress": supports_stress,
             "supports_temperature": supports_temperature,
             "skin_temperature": temperature_value,
             "skin_temperature_timestamp": temperature_timestamp,
@@ -2800,7 +2813,7 @@ class ColmiRingApiClient:
         }
 
     async def _async_stress_reading(
-        self, conn: _RingConnection
+        self, conn: _RingConnection, *, enabled: bool = True
     ) -> tuple[int | None, datetime | None]:
         """
         Return the newest (stress, timestamp), refetching once per slot.
@@ -2808,8 +2821,14 @@ class ColmiRingApiClient:
         The ring fills one stress slot per 30 minutes, so the log is only
         re-read when the current slot number differs from the last one
         attempted; between slots (and after a failed fetch) the cached
-        reading is reported as-is.
+        reading is reported as-is. ``enabled`` is False on a ring whose
+        capability bit rules out stress (mSupportPressure), in which case no
+        0x37 request is made and ``(None, None)`` is returned.
         """
+        if not enabled:
+            self._stress_slot = None
+            self._stress_reading = None
+            return None, None
         slot = int(date_utils.now().timestamp()) // STRESS_SLOT_S
         if slot != self._stress_slot:
             self._stress_slot = slot
