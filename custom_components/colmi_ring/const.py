@@ -564,6 +564,16 @@ _MODEL_NUMBER_RE = re.compile(r"^R(\d{1,3})", re.IGNORECASE)
 # than leaving anything latched.
 _REALTIME_STREAM_MIN_MODEL = 9
 
+# INVESTIGATION OVERRIDE (revert to False to restore the production gate).
+# When True, *every* ring is offered the 0x69 timed raw stream, regardless of
+# model name, so the R09 protocol can be observed on older hardware (R02/R06/
+# R08). A ring whose firmware ignores type 13 simply streams nothing: the rate
+# probe reports no samples and the stream loop turns the switch off once its
+# retry budget runs out - a clean no-op, never a latch (the realtime teardown
+# sends the ``69 06 04`` stop frame). This deliberately overrides the model
+# check below without deleting it, so reverting the experiment is one flag.
+_REALTIME_STREAM_FORCE_ALL = True
+
 
 def supports_realtime_motion_stream(model_name: object) -> bool:
     """
@@ -573,8 +583,12 @@ def supports_realtime_motion_stream(model_name: object) -> bool:
     ``ring_identity.ring_model_name``) exactly like :func:`supports_touch`.
     Anything that does not carry a model-shaped name - ``None``, garbage, a
     ring that advertises no name at all - gets the old RAW path, the one
-    every model this integration has been measured on.
+    every model this integration has been measured on - *unless* the
+    ``_REALTIME_STREAM_FORCE_ALL`` investigation override is on, in which case
+    every ring is offered the new path.
     """
+    if _REALTIME_STREAM_FORCE_ALL:
+        return True
     name = model_name if isinstance(model_name, str) else ""
     match = _MODEL_NUMBER_RE.match(name)
     return match is not None and int(match.group(1)) >= _REALTIME_STREAM_MIN_MODEL

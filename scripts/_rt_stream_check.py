@@ -44,6 +44,7 @@ if "custom_components.colmi_ring" not in sys.modules:  # pragma: no cover
 
 from custom_components.colmi_ring.colmi_codec import motion  # noqa: E402
 from custom_components.colmi_ring.const import (  # noqa: E402
+    _REALTIME_STREAM_FORCE_ALL,  # noqa: PLC2701 - probing the investigation flag
     supports_realtime_motion_stream,
 )
 
@@ -205,12 +206,27 @@ def check_decode() -> None:
 
 
 def check_gate() -> None:
-    """The model-name gate: R09 and up stream via 0x69, older via 0xA1."""
+    """
+    The model-name gate: R09 and up stream via 0x69, older via 0xA1.
+
+    When the ``_REALTIME_STREAM_FORCE_ALL`` investigation override is on, the
+    gate returns True for every name, so only the "on" assertions hold; the
+    threshold ("off for older/no-name") assertions document the production
+    rule and are checked only while the override is off.
+    """
     print("gate:")
+    force = _REALTIME_STREAM_FORCE_ALL
     check("R09_ on", supports_realtime_motion_stream("R09_5703"))
     check("R10 on", supports_realtime_motion_stream("R10_ABCD"))
     check("R12 on", supports_realtime_motion_stream("R12_ABCD"))
-    check("R2 on", not supports_realtime_motion_stream("R2_ABCD"))
+    if force:
+        # Override on: every ring, including the older models and nameless
+        # ones, is offered the new protocol.
+        check("force: R08 on", supports_realtime_motion_stream("R08_5703"))
+        check("force: R2 on", supports_realtime_motion_stream("R2_ABCD"))
+        check("force: None on", supports_realtime_motion_stream(None))
+        return
+    check("R2 off", not supports_realtime_motion_stream("R2_ABCD"))
     check("R08 off", not supports_realtime_motion_stream("R08_5703"))
     check("R8_ off", not supports_realtime_motion_stream("R8_5703"))
     check("R07 off", not supports_realtime_motion_stream("R07"))
