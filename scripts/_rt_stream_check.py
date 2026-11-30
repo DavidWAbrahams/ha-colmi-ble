@@ -142,26 +142,42 @@ def _frame(
 
 
 def check_decode() -> None:
-    """The type-13 sample decode: positives, negatives, bounds, rejection."""
+    """The type-13 sample decode: remap, signs, bounds, rejection."""
     print("decode:")
     scale = motion.REALTIME_ACCEL_LSB_PER_G
+    # _frame writes its ax/ay/az args to wire offsets 9/11/13. The decoder
+    # relabels them (parse_realtime_accel_packet): x stays slot 9, but the
+    # middle slot (11) is the hole/vertical axis and becomes z, so the last
+    # slot (13) becomes y. So ax->x, ay->z, az->y.
     sample = motion.parse_realtime_accel_packet(_frame(ax=1000, ay=-1000, az=20000))
     check("sample parsed", sample is not None)
     if sample is not None:
         # Raw s16 counts divided by the calibrated scale (256 LSB/g) to g.
-        check("x wire order", abs(sample.x - 1000.0 / scale) < 1e-9, str(sample.x))
-        check("y negative", abs(sample.y + 1000.0 / scale) < 1e-9, str(sample.y))
+        check("x is wire slot 9", abs(sample.x - 1000.0 / scale) < 1e-9, str(sample.x))
         check(
-            "z large positive",
-            abs(sample.z - 20000.0 / scale) < 1e-9,
-            str(sample.z),
+            "y is wire slot 13",
+            abs(sample.y - 20000.0 / scale) < 1e-9,
+            str(sample.y),
         )
+        check("z is wire slot 11", abs(sample.z + 1000.0 / scale) < 1e-9, str(sample.z))
+
+    # Finger-to-ceiling calibration: gravity is the middle slot, so a ring held
+    # that way must read ~1 g on z and ~0 on x/y, matching the R02 frame.
+    upright = motion.parse_realtime_accel_packet(_frame(ay=256))
+    check(
+        "finger-up gravity on z",
+        upright is not None
+        and abs(upright.z - 1.0) < 1e-9
+        and abs(upright.x) < 1e-12
+        and abs(upright.y) < 1e-12,
+        "" if upright is None else f"x={upright.x} y={upright.y} z={upright.z}",
+    )
 
     edge = motion.parse_realtime_accel_packet(_frame(ax=-32768, ay=32767, az=0))
     check(
         "s16 extremes",
-        edge is not None and edge.x == -32768.0 / scale and edge.y == 32767.0 / scale,
-        "" if edge is None else f"{edge.x}, {edge.y}",
+        edge is not None and edge.x == -32768.0 / scale and edge.z == 32767.0 / scale,
+        "" if edge is None else f"{edge.x}, {edge.z}",
     )
     # The calibrated scale is what puts a resting ring (raw magnitude ~256)
     # at ~1 g rather than the raw ~254 the uncalibrated 1.0 reported.

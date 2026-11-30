@@ -181,11 +181,11 @@ def parse_gesture_packet(packet: bytearray) -> Gesture | None:
 # Type 14 is the same session on the SpO2 LED pair and is deliberately not
 # used: its red sensor light survives even the verified stop.
 #
-# The accelerometer's unit is not documented. At-rest captures show the
-# three values "small and near zero", which pins down nothing useful, so
-# ``REALTIME_ACCEL_LSB_PER_G`` stays at 1.0 (raw units) until a field
-# capture pins the scale; ``MotionManager._async_check_rate`` logs the
-# at-rest median magnitude, and that figure is what calibrates this.
+# The accelerometer's unit is not documented, but a field capture
+# (2026-11-29) pinned it: a resting ring reads ~1 g once the raw s16 axes
+# are divided by ``REALTIME_ACCEL_LSB_PER_G`` (256 LSB/g, see its docstring
+# below). ``MotionManager._async_check_rate`` logs the at-rest median
+# magnitude, and that is the figure this scale was tuned against.
 
 #: Command byte of the real-time session channel - the same byte the
 #: heart-rate/SpO2 real-time codec listens on (see ``real_time.py``), so a
@@ -265,9 +265,14 @@ def parse_realtime_accel_packet(packet: bytearray) -> AccelSample | None:
     Payload layout (payload index ``n`` is ``packet[1 + n]``): ``[0]=type
     [1]=error [2]=sequence (wraps at 256) [3]=status/gain [4..5]=u16 LE
     optical A [6..7]=u16 LE optical B [8..9], [10..11], [12..13]=s16 LE
-    accelerometer``. Which physical axis each of the three carries is not
-    documented, so they are named x, y, z in wire order; like the RAW
-    stream's axis mapping, the hole-axis option is the calibration hook.
+    accelerometer``. The three s16 slots are *not* x, y, z in wire order: on
+    a real R09 held with the finger to the ceiling, gravity reads ~1 g on the
+    middle slot (offset 11), so that slot is the ring's hole/vertical axis and
+    is assigned to ``z`` to match the R02 frame and the default
+    ``hole_axis="z"`` the vertical-angle tracker and gestures read. The two
+    remaining slots stay on x and y. The mapping is a fixed axis relabel (no
+    rescaling), so magnitudes, dot products and sample differences are
+    unchanged - only which label gravity lands on moves.
     The error byte is not consulted: nonzero values have never been
     observed, and dropping samples on an unverified assumption would starve
     the gesture detector on a stream where roughly 4.5% of packets are
@@ -282,6 +287,8 @@ def parse_realtime_accel_packet(packet: bytearray) -> AccelSample | None:
     scale = REALTIME_ACCEL_LSB_PER_G
     return AccelSample(
         x=_s16le(packet, 9) / scale,
-        y=_s16le(packet, 11) / scale,
-        z=_s16le(packet, 13) / scale,
+        # Wire slots 10..11 and 12..13 are swapped from wire order: offset 11 is
+        # the hole/vertical axis (gravity with the finger up), so it becomes z.
+        y=_s16le(packet, 13) / scale,
+        z=_s16le(packet, 11) / scale,
     )

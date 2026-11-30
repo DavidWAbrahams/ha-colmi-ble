@@ -97,6 +97,30 @@ _RATE_PROBE_S = 5.0
 # treated as suspect. Generous, because a hand is never perfectly still.
 _REST_TRUST_G = 0.35
 
+# Dead-stream (off-finger) detection for the R09-family timed stream (see
+# _async_off_finger_probe). Taking the ring off its finger while the stream is
+# live does not reliably drop the BLE link, so the disconnect-only realtime
+# watchdog never fires and the session is left a zombie until the ring's own
+# duration timer lapses - and putting the ring back on does not revive that
+# session. The simple signal we trust for now: once a session has proven it was
+# really streaming live data, a long gap with no packets at all means the ring
+# has stopped serving it. (A packet-level signal is a known future refinement;
+# for now silence-after-life is enough.)
+_OFF_FINGER_SILENCE_S = 30.0
+
+# How often the dead-stream probe wakes to re-check the gap. Detection lags the
+# 30 s threshold by at most this much; the cost is one trivial callback every
+# few seconds, versus rescheduling a timer on every one of the ~22 packets/s.
+_OFF_FINGER_CHECK_S = 5.0
+
+# A sample counts as a live reading if its magnitude clears this floor; below
+# it a frame is the ring's occasional all-zero status ack, not motion.
+_OFF_FINGER_NONZERO_G = 0.05
+
+# How many live readings establish that the stream really started, before the
+# silence probe is allowed to call it dead. "Multiple" means at least two.
+_OFF_FINGER_MIN_LIVE = 2
+
 # How many distinct kinds of undecodable frame to name per session. The question
 # they answer is which command/subtype pair carries the accelerometer stream, so
 # a handful is a diagnosis; a stream inventing more than that is a different
@@ -168,6 +192,14 @@ class MotionManager:
         self._want_stream = False
         self._log_samples = False
         self._logged_rate = False
+        # Dead-stream (off-finger) bookkeeping, per session (see
+        # _async_off_finger_probe). _last_packet_at is stamped by every
+        # incoming packet; _live_seen flips once enough non-zero readings
+        # arrive, and only then does a long silence mean "off the finger".
+        self._live_seen = False
+        self._nonzero_count = 0
+        self._last_packet_at = 0.0
+        self._off_finger_timer: Callable[[], None] | None = None
         # Seconds between accelerometer sensor updates; set per session.
         self._sensor_update_s = DEFAULT_MOTION_SENSOR_UPDATE_S
         # (command, subtype) -> first payload seen for that kind this session.
@@ -569,10 +601,18 @@ class MotionManager:
         self._detector.reset()
         self._angle.reset()
         self._unknown_kinds.clear()
+        # Fresh session: the dead-stream probe starts disarmed and only trusts
+        # silence once this connection has proven it is streaming (see
+        # _async_off_finger_probe). _last_packet_at anchors to now so the probe
+        # measures the gap from the first packet, not from epoch.
+        self._live_seen = False
+        self._nonzero_count = 0
+        self._last_packet_at = time.monotonic()
         self._schedule_stream_auto_off()
         self._rate_timer = async_call_later(
             self._hass, _RATE_PROBE_S, self._async_check_rate
         )
+        self._schedule_off_finger_probe()
 
     def _on_wave_session(self, session: WaveSession) -> None:
         """The link is held with the ring's wave detector armed: arm the session."""
@@ -647,6 +687,11 @@ class MotionManager:
         the two modes interact is exactly what a report here would tell us - but
         it is not published, so one wave cannot fire twice.
         """
+        # Any notification is the ring still serving us, so stamp it before the
+        # body can early-return on a gesture or undecodable frame: the
+        # dead-stream probe must measure the real gap between packets (see
+        # _async_off_finger_probe).
+        self._last_packet_at = time.monotonic()
         if parse_gesture_packet(packet) is not None:
             LOGGER.debug(
                 "Colmi ring reported an on-device gesture while the RAW stream"
@@ -678,6 +723,79 @@ class MotionManager:
         self._publish_sample(sample)
         for event in self._detector.feed(sample, angle_deg=self.last_angle_deg):
             self._publish(event)
+        self._note_live(sample)
+
+    def _note_live(self, sample: AccelSample) -> None:
+        """
+        Record that a real (non-zero) reading arrived from the stream.
+
+        The dead-stream probe trusts silence only after a session has proven it
+        was actually streaming, so this counts genuine readings (magnitude above
+        ``_OFF_FINGER_NONZERO_G``) and flips ``_live_seen`` once enough have
+        arrived. Cheap enough to run on every decoded sample, and a no-op once
+        liveness is established.
+        """
+        if self._live_seen or sample.magnitude_g <= _OFF_FINGER_NONZERO_G:
+            return
+        self._nonzero_count += 1
+        if self._nonzero_count >= _OFF_FINGER_MIN_LIVE:
+            self._live_seen = True
+
+    def _schedule_off_finger_probe(self) -> None:
+        """(Re)arm the dead-stream silence probe for its next check."""
+        self._cancel_off_finger_probe()
+        self._off_finger_timer = async_call_later(
+            self._hass, _OFF_FINGER_CHECK_S, self._async_off_finger_probe
+        )
+
+    @callback
+    def _async_off_finger_probe(self, _now: Any) -> None:
+        """
+        End the stream if it went silent after having proved it was live.
+
+        The rule, from observed firmware behavior, is two conditions together:
+        the session once delivered several non-zero readings (so this is not a
+        ring that never streamed at all, which the rate probe and API watchdog
+        already cover), *and* no packet has arrived for ``_OFF_FINGER_SILENCE_S``.
+        That gap is what taking the ring off the finger looks like when the
+        firmware powers its sensor read down without dropping the link; the
+        realtime watchdog cannot see it because the link is still up, so this
+        manager-level probe closes the session (stop frame out, link released)
+        and the toggle goes off, so a fresh session can start once the ring is
+        back on the finger.
+
+        The probe re-arms on every wake and ``_last_packet_at`` advances on
+        every packet, so brief at-rest pauses (a still hand near-stops the
+        stream, field log 2026-11-29) are absorbed. A pause longer than the
+        threshold trips it, which is the accepted simplification until a
+        smarter packet-level signal distinguishes rest from removal; the
+        30 s window is generous against the pauses seen so far.
+
+        Undecorated this would run as an Executor job and ``async_stop`` would
+        fire a coordinator refresh off the event loop; the ``@callback`` marker
+        keeps it on the loop like the rate probe.
+        """
+        self._off_finger_timer = None
+        if not self._want_stream:
+            return
+        if self._live_seen and (
+            time.monotonic() - self._last_packet_at > _OFF_FINGER_SILENCE_S
+        ):
+            LOGGER.warning(
+                "Colmi ring motion stream turned off: no accelerometer packet"
+                " for %d seconds after streaming, which is how this ring reads"
+                " when it has come off the finger; put it back on and turn the"
+                " stream on again to resume",
+                int(_OFF_FINGER_SILENCE_S),
+            )
+            self.async_stop(reason="off-finger")
+            return
+        self._schedule_off_finger_probe()
+
+    def _cancel_off_finger_probe(self) -> None:
+        if self._off_finger_timer is not None:
+            self._off_finger_timer()
+            self._off_finger_timer = None
 
     def _log_unknown_packet(self, packet: bytearray) -> None:
         """
@@ -882,6 +1000,7 @@ class MotionManager:
     def _cancel_stream_timers(self) -> None:
         self._cancel_stream_auto_off()
         self._cancel_rate_probe()
+        self._cancel_off_finger_probe()
 
     # -- state --------------------------------------------------------------
 
