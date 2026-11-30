@@ -57,14 +57,14 @@ The ring doesn't stop measuring, though. It keeps logging heart rate and activit
 
 | Switch           | What it does                                                                                                                                                                                   | What it costs                                                                                                                                                                                               |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                      | Shares the Bluetooth link: heart rate, battery and steps keep updating while it is on; turns itself off after a configurable timeout (default unlimited)                                                    |
-| `Motion Stream`  | Makes the ring stream raw accelerometer data continuously. The integration derives gestures from that stream (i.e. `Raised hand` - see below), and the raw values are published as sensors too | Takes the link exclusively, so health metrics freeze while it is on, and it drains the battery quickly; turns itself off after a configurable number of minutes (30 by default, restarted on every gesture) |
+| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                      | Small power draw. Turns itself off after a configurable timeout (default unlimited)                                                    |
+| `Motion Stream`  | Makes the ring stream raw accelerometer data continuously. The integration derives gestures from that stream (i.e. `Raised hand` - see below), and the raw values are published as sensors too | Draws heavy power and disables other sensors; turns itself off after a configurable number of minutes (30 by default, restarted on every gesture) |
 
 These are both behind switches to conserve battery power.
 
 The stream-derived gestures are designed within the limits of the hardware: the stock R02
 firmware sends one sample per second, meaning rapid movement is lost. So the gestures I implement are really _hand poses_ that you hold for seconds. They get a little crisper if
-you flash the 4 Hz firmware mentioned below. How long a pose must be held is configurable in the
+you flash the 4 Hz firmware mentioned below or have a ring with the newer realtek chipset (R08, R09, R10, ?). How long a pose must be held is configurable in the
 integration's options.
 
 | Gesture       | Fires when                                                                                                                     |
@@ -72,6 +72,7 @@ integration's options.
 | `hand_still`  | your hand stays roughly motionless for the hold time                                                                           |
 | `hand_flip`   | you hold one pose (e.g. palm up), quickly turn your hand 180°, and hold the opposite pose (palm down)                          |
 | `raised_hand` | your hand stays roughly motionless _and_ raised - the `Vertical Angle` sensor above ~70° - for the hold time (4 s by default). |
+| `hand_chop`   | hold arm vertical (raised), rapidly lower it to horizontal, and hold.                                                          |
 
 Each gesture also has a matching _event entity_ (`event.<ring>_wave`, `event.<ring>_hand_still`,
 `event.<ring>_hand_flip`, `event.<ring>_raised_hand`), so automations can trigger on either the
