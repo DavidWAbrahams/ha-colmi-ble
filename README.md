@@ -26,17 +26,17 @@ bluetooth_proxy:
 ```
 
 # Ring buying advice
-Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user, or an R09 if you need a skin temperature sensor.
+Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user or want temperature. The R09/R10 sit in between (upgraded sensors like the R08, but no physical button).
 
-| Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Special Feature | Comments |
-| :--- | :---: | :---: | :--- | :--- |
-| R02 / R03 | ✅ | ❌ | - | - |
-| R06 | ✅ | ❌ | Higher water resistance | Bigger shell, less comfortable |
-| R08 | ✅ | ✅ | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
-| R09 | ✅ | ✅ | Concave shape | I personally dislike the concave shape. |
-| R10 | ✅ | ❓ (Unclear) | None (Assumed) | Supposedly identical to R09. Untested. |
-| R12 | ✅ | ❓ | Small LCD screen | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
-| Yucheng R20/88/90 | ✅ | ✅ | No gestures! | minimal support incase you get shipped a clone |
+| Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature | Comments |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| R02 / R03 | ✅ | ❌ | 1hz | - | - |
+| R06 | ✅ | ❌ | 1hz | High water resistance for swimmers | Bigger shell, less comfortable |
+| R08 | ✅ | ✅ | 25hz | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
+| R09 | ✅ | ✅ | 25hz | Concave shape | I personally dislike the concave shape. |
+| R10 | ✅ | ❓ (Unclear) | 25hz? | None (Assumed) | Supposedly identical to R09. Untested. |
+| R12 | ✅ | ❓ | 25hz? | Small LCD screen | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
+| Yucheng R20/88/90 | ✅ | ✅ | ❌ | No gestures! | minimal support incase you get shipped a clone |
 
 Be VERY careful which listing you buy on AliExpress. Many listings are clones with poorly translated apps and no 3rd party support. Do not trust the model number alone. You want a listing that either explicitly says Colmi brand, or mentions the QRing app. (Check the user manual PDF. It will have a QR code for the app.) This integration is compatible with QRing, not JRing/RWFit clones. It MINIMALLY supports some SmartHealth clones.
 
