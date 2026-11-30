@@ -44,7 +44,7 @@ if "custom_components.colmi_ring" not in sys.modules:  # pragma: no cover
 
 from custom_components.colmi_ring.colmi_codec import motion  # noqa: E402
 from custom_components.colmi_ring.const import (  # noqa: E402
-    _REALTIME_STREAM_FORCE_ALL,  # noqa: PLC2701 - probing the investigation flag
+    realtime_vertical_slot,
     supports_realtime_motion_stream,
 )
 
@@ -174,6 +174,24 @@ def check_decode() -> None:
         "" if upright is None else f"x={upright.x} y={upright.y} z={upright.z}",
     )
 
+    # R08: the hole axis is the FIRST s16 slot (wire offset 9), so with
+    # vertical_slot=9 gravity there must normalise onto z (and x take slot 11,
+    # y slot 13). This is the field-verified R08 layout (finger-up read x until
+    # the slots were normalised).
+    r08 = motion.parse_realtime_accel_packet(_frame(ax=256), vertical_slot=9)
+    check(
+        "R08 first-slot gravity on z",
+        r08 is not None
+        and abs(r08.z - 1.0) < 1e-9
+        and abs(r08.x) < 1e-12
+        and abs(r08.y) < 1e-12,
+        "" if r08 is None else f"x={r08.x} y={r08.y} z={r08.z}",
+    )
+    # The per-model table is what feeds vertical_slot to the decoder.
+    check("slot: R08 is 9", realtime_vertical_slot("R08_5703") == 9)
+    check("slot: R09 is 11", realtime_vertical_slot("R09_5703") == 11)
+    check("slot: default is 11", realtime_vertical_slot(None) == 11)
+
     edge = motion.parse_realtime_accel_packet(_frame(ax=-32768, ay=32767, az=0))
     check(
         "s16 extremes",
@@ -207,28 +225,24 @@ def check_decode() -> None:
 
 def check_gate() -> None:
     """
-    The model-name gate: R09 and up stream via 0x69, older via 0xA1.
+    The model-name gate: R08 and up stream via 0x69, older via 0xA1.
 
-    When the ``_REALTIME_STREAM_FORCE_ALL`` investigation override is on, the
-    gate returns True for every name, so only the "on" assertions hold; the
-    threshold ("off for older/no-name") assertions document the production
-    rule and are checked only while the override is off.
+    The threshold is field-determined (2026-11-30): R08/R09 stream, R02/R06 do
+    not, so the cut sits at 8. R07 is untested but below the line, so it stays
+    on RAW until proven otherwise.
     """
     print("gate:")
-    force = _REALTIME_STREAM_FORCE_ALL
+    # Field-verified to stream the timed raw session.
+    check("R08_ on", supports_realtime_motion_stream("R08_5703"))
+    check("R8_ on", supports_realtime_motion_stream("R8_5703"))
     check("R09_ on", supports_realtime_motion_stream("R09_5703"))
     check("R10 on", supports_realtime_motion_stream("R10_ABCD"))
     check("R12 on", supports_realtime_motion_stream("R12_ABCD"))
-    if force:
-        # Override on: every ring, including the older models and nameless
-        # ones, is offered the new protocol.
-        check("force: R08 on", supports_realtime_motion_stream("R08_5703"))
-        check("force: R2 on", supports_realtime_motion_stream("R2_ABCD"))
-        check("force: None on", supports_realtime_motion_stream(None))
-        return
+    # Field-verified NOT to stream accel on 0x69 type 13; keep on RAW.
     check("R2 off", not supports_realtime_motion_stream("R2_ABCD"))
-    check("R08 off", not supports_realtime_motion_stream("R08_5703"))
-    check("R8_ off", not supports_realtime_motion_stream("R8_5703"))
+    check("R3 off", not supports_realtime_motion_stream("R3_ABCD"))
+    check("R6 off", not supports_realtime_motion_stream("R6_ABCD"))
+    # Untested, but below the verified threshold: defaults to RAW.
     check("R07 off", not supports_realtime_motion_stream("R07"))
     check("empty off", not supports_realtime_motion_stream(""))
     check("None off", not supports_realtime_motion_stream(None))

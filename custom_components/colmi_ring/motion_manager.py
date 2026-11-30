@@ -69,8 +69,10 @@ from .const import (
     TOUCH_BUSY_MESSAGE,
     WAVE_BUSY_MESSAGE,
     WAVE_REPORT_COOLDOWN_S,
+    realtime_vertical_slot,
     resolve_hole_axis,
     resolve_vertical_anchors,
+    supports_realtime_motion_stream,
 )
 from .gestures import (
     GESTURE_WAVE,
@@ -157,17 +159,31 @@ class MotionManager:
         self._client = client
         self._coordinator = coordinator
 
-        # Which sensor axis this ring's hole runs through: Z for most firmware,
-        # Y on an R08 (see const.resolve_hole_axis). Read once per manager like
-        # the anchors: an option change reloads the entry and rebuilds us, so
-        # nothing can switch axis mid-session. The model name comes from
-        # ring_identity rather than the entry title alone, so an R08 renamed by
-        # its owner - or added by MAC, where the title never carried a model -
-        # keeps its Y axis.
-        self._hole_axis = resolve_hole_axis(
-            self._entry.options.get(CONF_MOTION_HOLE_AXIS, DEFAULT_MOTION_HOLE_AXIS),
-            ring_model_name(self._hass, self._entry),
-        )
+        # The ring model drives two things: whether motion streams over the new
+        # 0x69 protocol, and which byte of that stream carries the hole axis.
+        # Computed once here like the anchors: an option change reloads the
+        # entry and rebuilds us, so neither can switch mid-session. The model
+        # name comes from ring_identity rather than the entry title alone, so a
+        # ring renamed by its owner - or added by MAC, where the title never
+        # carried a model - keeps its family.
+        model_name = ring_model_name(self._hass, self._entry)
+        self._realtime_stream = supports_realtime_motion_stream(model_name)
+        self._vertical_slot = realtime_vertical_slot(model_name)
+        # Which sensor axis the angle tracker and gestures read gravity from.
+        # On the realtime path the decoder always relabels the model's vertical
+        # slot onto z, so that is the axis by construction, and the model table
+        # (which describes the legacy path) must not override it. On the legacy
+        # 0xA1 path each firmware keeps its native mapping (Y on an R08), from
+        # the model table or an explicit option override.
+        if self._realtime_stream:
+            self._hole_axis = "z"
+        else:
+            self._hole_axis = resolve_hole_axis(
+                self._entry.options.get(
+                    CONF_MOTION_HOLE_AXIS, DEFAULT_MOTION_HOLE_AXIS
+                ),
+                model_name,
+            )
         (
             still_hold_s,
             flip_hold_s,
@@ -704,7 +720,7 @@ class MotionManager:
         # stream's packets carry the 0x69 command byte and the RAW ones the
         # position subtype, so the parsers are mutually exclusive and one
         # pass over both costs nothing.
-        sample = parse_realtime_accel_packet(packet)
+        sample = parse_realtime_accel_packet(packet, vertical_slot=self._vertical_slot)
         if sample is None:
             sample = parse_accel_packet(packet)
         if sample is None:
