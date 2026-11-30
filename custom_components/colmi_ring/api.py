@@ -243,8 +243,27 @@ TOUCH_ECHO_TIMEOUT_S = 5.0
 #   No known driver decodes it - the opcode is absent from the vendor
 #   command table - and it carries no data anything consumes, so warning
 #   once per link would only train everyone to ignore warnings.
+# - The real-time ``0x69``/``0x6A`` stragglers of a finished on-demand
+#   measurement. Both opcodes are installed in the handler table for the whole
+#   life of every transaction (see :meth:`_RingConnection.begin_transaction`),
+#   so a frame reaching the unexpected branch at all can only arrive *after*
+#   :meth:`end_transaction` tore the table down - the ring dribbling out its
+#   last progress/stop frames during the idle window before the link drops.
+#   Nothing waits for them and nothing is lost; naming each once per link is
+#   pure noise.
+# - The ``0x10`` echo-ACK of our own blink command. The ring answers
+#   :data:`blink_twice.CMD_BLINK_TWICE` with the same opcode and a zeroed
+#   payload, but ``0x10`` is never in the handler table, so every blink would
+#   otherwise log a fresh WARNING; the reply is the command's only ACK.
 BENIGN_COMMANDS: frozenset[int] = frozenset(
-    {r08.CMD_TOUCH_CONTROL, CMD_HOST_INTRO, 0x02}
+    {
+        r08.CMD_TOUCH_CONTROL,
+        CMD_HOST_INTRO,
+        0x02,
+        blink_twice.CMD_BLINK_TWICE,
+        real_time.CMD_START_REAL_TIME,
+        real_time.CMD_STOP_REAL_TIME,
+    }
 )
 
 # How long each kind of caller will wait for the ring's shared link.
