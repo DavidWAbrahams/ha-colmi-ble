@@ -47,12 +47,6 @@ Install HACS. Add this repo to your Custom Repositories. Install "Colmi Ring" fr
 
 If for some reason autodiscovery doesn't work, try going to Settings -> Devices and Services -> Add Integration -> Colmi Ring
 
-# A note on SpO2
-
-The ring can sample SpO2 (blood oxygen) two ways. The **Monitor SpO2** switch turns on the ring's own all-day background logging, so it records a blood-oxygen value into each slot of its day whether or not Home Assistant is in range (the ring picks its own cadence, and there is no interval to set, like HRV). That history is what the SpO2 sensor graphs; the switch shows the ring's answer on the last poll, so a change made in a vendor app shows up here too. Rings whose firmware reports no blood-oxygen capability are never asked, and the switch stays greyed out instead of pretending to control a feature the device lacks.
-
-Separately, the **Read SpO2** button triggers a single on-demand measurement. That is useful for an occasional reading, and you can automate pressing it in Home Assistant as you wish - but for an ongoing trend prefer the Monitor SpO2 switch, since a background-logging ring samples on its own schedule without repeated on-demand wakeups. Background SpO2 sampling may be a larger battery drain than heart rate, so it is opt-in like the other monitors.
-
 # Filling in the gaps (backfill)
 
 The ring only reports data while it is within Bluetooth range of Home Assistant. When you leave the house, the BLE connection drops and Home Assistant stops receiving data.
