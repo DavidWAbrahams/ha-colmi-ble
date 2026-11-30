@@ -386,6 +386,38 @@ def resolve_hole_axis(axis_option: object, model_name: object) -> str:
     return MOTION_VERTICAL_AXIS
 
 
+# Per-model byte offset, in a type-13 realtime packet, of the s16 slot that
+# carries the hole/vertical axis (gravity when held finger-up). The realtime
+# decoder relabels whichever slot this names onto z, so a model that carries it
+# elsewhere is a table entry, not a code change. R09-family rings use the middle
+# slot (11); the R08 carries it in the first slot (9) - measured by field test
+# (2026-11-30), where the R08 read ~1 g on x instead of z until the slots were
+# normalised.
+_REALTIME_VERTICAL_SLOT_BY_MODEL: tuple[tuple[re.Pattern[str], int], ...] = (
+    (_R08_NAME_RE, 9),
+)
+
+#: Slot for models absent from the table above: the middle s16 slot, the R09
+#: layout and the codec's own default.
+_REALTIME_VERTICAL_SLOT_DEFAULT = 11
+
+
+def realtime_vertical_slot(model_name: object) -> int:
+    """
+    Byte offset of the hole/vertical s16 slot in a model's 0x69 stream.
+
+    The realtime decoder (``colmi_codec.motion.parse_realtime_accel_packet``)
+    maps whatever slot this returns onto ``z``, keeping every realtime ring in
+    the same z-vertical frame the angle tracker and gestures read. Never raises:
+    an unusable name falls back to the R09 layout.
+    """
+    name = model_name if isinstance(model_name, str) else ""
+    for pattern, slot in _REALTIME_VERTICAL_SLOT_BY_MODEL:
+        if pattern.search(name):
+            return slot
+    return _REALTIME_VERTICAL_SLOT_DEFAULT
+
+
 # Time constant of the low-pass applied to the elevation angle. The angle is
 # smoothed rather than read from each raw sample: the accelerometer's least
 # significant bit is 4 g / 2048, which at 1 g is about 0.11 degrees, and asin
@@ -556,13 +588,17 @@ def supports_touch(model_name: object) -> bool:
 # touch above - the gate is the advertisement name's model prefix.
 _MODEL_NUMBER_RE = re.compile(r"^R(\d{1,3})", re.IGNORECASE)
 
-# Model number from which the timed raw stream is offered. Verified on an
-# R09; R10/R12 sit in the same firmware family and are presumed to match.
-# If one of them turns out never to stream, the session simply delivers no
-# samples and the stream loop turns the switch off once its retry budget
-# runs out - the same honest failure a broken ring produces today - rather
-# than leaving anything latched.
-_REALTIME_STREAM_MIN_MODEL = 9
+# Model number from which the timed raw stream is offered, chosen by field
+# test (2026-11-30) rather than the R09-only original: the R08 streams it too
+# (at the ~20 Hz rate that is the whole reason to prefer it over the 1 Hz 0xA1
+# path), while the R02 and R06 accept the ``69 0D`` start (the LED even lights,
+# since they parse the ``0x69`` real-time byte for heart rate/SpO2) but emit no
+# type-13 accelerometer data, so they stay on RAW. R10/R12 sit in the R09
+# family and are presumed to match. If one of them turns out never to stream,
+# the session simply delivers no samples and the stream loop turns the switch
+# off once its retry budget runs out - a clean no-op, never a latch - rather
+# than leaving anything stuck.
+_REALTIME_STREAM_MIN_MODEL = 8
 
 
 def supports_realtime_motion_stream(model_name: object) -> bool:
@@ -572,8 +608,8 @@ def supports_realtime_motion_stream(model_name: object) -> bool:
     Takes a model name (sourced for an entry by
     ``ring_identity.ring_model_name``) exactly like :func:`supports_touch`.
     Anything that does not carry a model-shaped name - ``None``, garbage, a
-    ring that advertises no name at all - gets the old RAW path, the one
-    every model this integration has been measured on.
+    ring that advertises no name at all - gets the old RAW path, the one the
+    older models this integration has been measured on use.
     """
     name = model_name if isinstance(model_name, str) else ""
     match = _MODEL_NUMBER_RE.match(name)

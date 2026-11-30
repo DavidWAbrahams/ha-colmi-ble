@@ -258,21 +258,32 @@ def _s16le(packet: bytearray, offset: int) -> int:
     return value - 0x10000 if value > 0x7FFF else value
 
 
-def parse_realtime_accel_packet(packet: bytearray) -> AccelSample | None:
+#: Default offset of the hole/vertical axis in a type-13 packet: the middle s16
+#: slot, which carries gravity when an R09-family ring is held finger-up. Older
+#: firmware in the realtime family (the R08) carries it in the first slot
+#: instead; callers pass that offset through ``vertical_slot``.
+_REALTIME_DEFAULT_VERTICAL_SLOT = 11
+
+
+def parse_realtime_accel_packet(
+    packet: bytearray, *, vertical_slot: int = _REALTIME_DEFAULT_VERTICAL_SLOT
+) -> AccelSample | None:
     """
     Return the accelerometer sample in a type-13 stream packet, or ``None``.
 
     Payload layout (payload index ``n`` is ``packet[1 + n]``): ``[0]=type
     [1]=error [2]=sequence (wraps at 256) [3]=status/gain [4..5]=u16 LE
     optical A [6..7]=u16 LE optical B [8..9], [10..11], [12..13]=s16 LE
-    accelerometer``. The three s16 slots are *not* x, y, z in wire order: on
-    a real R09 held with the finger to the ceiling, gravity reads ~1 g on the
-    middle slot (offset 11), so that slot is the ring's hole/vertical axis and
-    is assigned to ``z`` to match the R02 frame and the default
-    ``hole_axis="z"`` the vertical-angle tracker and gestures read. The two
-    remaining slots stay on x and y. The mapping is a fixed axis relabel (no
-    rescaling), so magnitudes, dot products and sample differences are
-    unchanged - only which label gravity lands on moves.
+    accelerometer``. The three s16 slots are *not* x, y, z in wire order, and
+    which one is the ring's hole/vertical axis differs by model: an R09 carries
+    gravity there in the middle slot (offset 11), an R08 in the first slot
+    (offset 9) - both measured by field test (2026-11-30). ``vertical_slot`` is
+    that model's offset; the decoder always maps it onto ``z``, so the sample
+    lands in the frame the vertical-angle tracker and the default
+    ``hole_axis="z"`` gestures expect, whatever the wire order. The remaining
+    two slots are assigned to x and y in ascending wire order. The mapping is a
+    fixed axis relabel (no rescaling), so magnitudes, dot products and sample
+    differences are unchanged - only which label gravity lands on moves.
     The error byte is not consulted: nonzero values have never been
     observed, and dropping samples on an unverified assumption would starve
     the gesture detector on a stream where roughly 4.5% of packets are
@@ -285,10 +296,11 @@ def parse_realtime_accel_packet(packet: bytearray) -> AccelSample | None:
     ):
         return None
     scale = REALTIME_ACCEL_LSB_PER_G
+    # The hole slot becomes z; the two slots below/above it keep x and y in
+    # wire order. Reproduces the R09 layout exactly when vertical_slot == 11.
+    rest = [slot for slot in (9, 11, 13) if slot != vertical_slot]
     return AccelSample(
-        x=_s16le(packet, 9) / scale,
-        # Wire slots 10..11 and 12..13 are swapped from wire order: offset 11 is
-        # the hole/vertical axis (gravity with the finger up), so it becomes z.
-        y=_s16le(packet, 13) / scale,
-        z=_s16le(packet, 11) / scale,
+        x=_s16le(packet, rest[0]) / scale,
+        y=_s16le(packet, rest[1]) / scale,
+        z=_s16le(packet, vertical_slot) / scale,
     )
