@@ -26,7 +26,7 @@ bluetooth_proxy:
 ```
 
 # Ring buying advice
-Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user. The R09/R10 sit in between (good accelerometer like to R08, but no physical button).
+Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user or want temperature. The R09/R10 sit in between (upgraded sensors like the R08, but no physical button).
 
 | Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature | Comments |
 | :--- | :---: | :---: | :--- | :--- | :--- |
