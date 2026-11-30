@@ -1300,11 +1300,21 @@ class _RingConnection:
         self._bigdata_active = True
         try:
             assert self._client is not None
-            await self._client.write_gatt_char(
-                self._bd_rx_char,
-                frame,
-                response=_write_needs_response(self._bd_rx_char),
-            )
+            # Same disconnect mapping as _send: the link can drop between
+            # transactions, and a raw BleakError from this write would bypass
+            # the coordinator's communication-error branch (a one-line WARNING
+            # + retry) and surface as an unexpected ERROR with a traceback.
+            try:
+                await self._client.write_gatt_char(
+                    self._bd_rx_char,
+                    frame,
+                    response=_write_needs_response(self._bd_rx_char),
+                )
+            except (TimeoutError, BleakError, OSError) as err:
+                raise ColmiRingApiClientCommunicationError(
+                    f"Lost connection to Colmi ring {self._address}"
+                    " (out of range or disconnected)"
+                ) from err
             frames = await self._collect_bigdata(want_type)
         finally:
             self._bigdata_active = False
