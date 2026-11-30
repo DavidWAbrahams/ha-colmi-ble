@@ -81,7 +81,6 @@ if TYPE_CHECKING:
 # the ring does not speak the selected protocol.
 _COLMI_SERVICE = "6e40fff0-b5a3-f393-e0a9-e50e24dcca9e"
 _YCBT_SERVICE = "be940000-7333-be46-b7ae-689e71722bd5"
-_YCBT_HRS_SERVICE = "0000180d-0000-1000-8000-00805f9b34fb"
 _YCBT_FEE7_SERVICE = "0000fee7-0000-1000-8000-00805f9b34fb"
 # Company IDs seen in Yucheng ring manufacturer data (little-endian in the
 # adv payload, which HA already parses into the dict key).
@@ -90,6 +89,27 @@ _YCBT_MFG_IDS = frozenset({0x7830, 0x7810})
 # is what distinguishes them from the Yucheng names (R20, R99, R11M, no
 # underscore), so unlike a bare "Rnn" this name shape is a genuine Colmi hint.
 _COLMI_NAME_RE = re.compile(r"^R\d\d_", re.IGNORECASE)
+
+
+def _ycbt_mfg_data_is_ring(info: BluetoothServiceInfo) -> bool:
+    """
+    True if a Yucheng manufacturer-data record carries the ring's own MAC.
+
+    A genuine Yucheng ring's payload under company ``0x7810``/``0x7830``
+    ends with its own 6-byte device address. Mere presence of those company
+    IDs is NOT sufficient: cheap IoT devices (e.g. a fiber modem) flood
+    ``manufacturer_data`` with records keyed by colliding company IDs, and
+    some of those collide with ``0x7830`` (30768). Requiring the trailing
+    MAC rejects those collisions while still accepting real rings.
+    """
+    try:
+        mac = bytes.fromhex(info.address.replace(":", ""))
+    except ValueError:
+        return False
+    for mfg_id, data in (info.manufacturer_data or {}).items():
+        if mfg_id in _YCBT_MFG_IDS and len(data) >= 6 and data[-6:] == mac:
+            return True
+    return False
 
 
 def _family_hint_from_discovery(info: BluetoothServiceInfo) -> str:
@@ -103,12 +123,13 @@ def _family_hint_from_discovery(info: BluetoothServiceInfo) -> str:
     if _COLMI_SERVICE in services:
         return FAMILY_COLMI
     # A bare "Rnn" name is ambiguous (Colmi R02s advertise that too), so the
-    # name alone never hints YCBT; a Yucheng service or manufacturer ID does.
-    yucheng_mfg = bool(_YCBT_MFG_IDS & set(info.manufacturer_data or {}))
+    # name alone never hints YCBT. The Yucheng vendor service (be940000/fee7)
+    # or a manufacturer-data record carrying the device's own MAC does. A bare
+    # company-ID match is not enough -- see _ycbt_mfg_data_is_ring.
     if (
         _YCBT_SERVICE in services
-        or {_YCBT_HRS_SERVICE, _YCBT_FEE7_SERVICE} <= services
-        or yucheng_mfg
+        or _YCBT_FEE7_SERVICE in services
+        or _ycbt_mfg_data_is_ring(info)
     ):
         return FAMILY_YCBT
     # An "Rnn_" name (R02_3090, R06_3090) is the Colmi shape: Yucheng rings
@@ -139,11 +160,20 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         self, discovery_info: BluetoothServiceInfo
     ) -> config_entries.ConfigFlowResult:
         """Handle a flow initialized by Bluetooth discovery."""
+        family_hint = _family_hint_from_discovery(discovery_info)
+        # Hard gate: only advertise a config card for advertisements that look
+        # like a supported ring. The manifest matcher is the first line of
+        # defence, but its changes only land after a reload, and company-ID
+        # matchers can be spoofed by devices whose manufacturer-data records
+        # collide (e.g. a fiber modem). This in-flow check is reload-independent
+        # and rejects anything with no genuine Colmi/Yucheng signal.
+        if not family_hint:
+            return self.async_abort(reason="not_supported")
         await self.async_set_unique_id(format_mac(discovery_info.address))
         self._abort_if_unique_id_configured()
         self._discovered_address = discovery_info.address
         self._discovered_name = discovery_info.name or None
-        self._discovered_family_hint = _family_hint_from_discovery(discovery_info)
+        self._discovered_family_hint = family_hint
         self.context["title_placeholders"] = {
             "name": discovery_info.name or discovery_info.address
         }
