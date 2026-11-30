@@ -45,6 +45,7 @@ from .colmi_codec import (
     r08,
     real_time,
     reboot,
+    spo2,
     steps,
     stress,
     temperature,
@@ -1228,6 +1229,23 @@ class _RingConnection:
         return await self._command(
             temperature.write_temp_pref_packet(enabled),
             temperature.CMD_AUTO_TEMP_PREF,
+        )
+
+    async def get_spo2_pref(self) -> bool:
+        """Read whether the ring's all-day blood-oxygen monitoring is enabled."""
+        return await self._command(
+            spo2.read_spo2_pref_packet(), spo2.CMD_AUTO_SPO2_PREF
+        )
+
+    async def set_spo2_pref(self, enabled: bool) -> bool:
+        """
+        Write the all-day blood-oxygen monitoring flag; returns the ring's echo.
+
+        The ring answers the write with the same 0x2C frame as a read, so the
+        return value is the ring's own confirmation of the new state.
+        """
+        return await self._command(
+            spo2.write_spo2_pref_packet(enabled), spo2.CMD_AUTO_SPO2_PREF
         )
 
     def _feed_bigdata(self, packet: bytearray) -> None:
@@ -2541,6 +2559,11 @@ class ColmiRingApiClient:
         # is the ring's answer that the Monitor Temperature switch shows.
         supports_temperature: bool | None = None
         temperature_monitoring: bool | None = None
+        # Same pair for blood oxygen (0x2C): supports_blood_oxygen gates whether
+        # the preference is probed at all, and spo2_monitoring is the ring's
+        # answer that the Monitor SpO2 switch shows.
+        supports_blood_oxygen: bool | None = None
+        spo2_monitoring: bool | None = None
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             try:
                 settings = await conn.get_hr_log_settings()
@@ -2614,6 +2637,10 @@ class ColmiRingApiClient:
                 caps.get("mSupportTemperature"), bool
             ):
                 supports_temperature = caps["mSupportTemperature"]
+            if isinstance(caps, dict) and isinstance(
+                caps.get("mSupportBloodOxygen"), bool
+            ):
+                supports_blood_oxygen = caps["mSupportBloodOxygen"]
             await asyncio.sleep(0.5)
             # A ring that does not answer the HR log must not fail the whole
             # poll: every query above tolerates silence, and a firmware that
@@ -2685,6 +2712,18 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
 
+            # And for blood oxygen (0x2C): its state drives the Monitor SpO2
+            # switch and explains an empty SpO2 history. Rings whose capability
+            # bit rules out blood oxygen are never asked.
+            if supports_blood_oxygen is not False:
+                try:
+                    spo2_monitoring = await conn.get_spo2_pref()
+                except ColmiRingApiClientError:
+                    LOGGER.debug(
+                        "Colmi ring %s did not answer blood-oxygen preference query",
+                        self._ring_address,
+                    )
+
             # Stress is logged one value per 30-min slot of the ring's day,
             # so the log is re-read only when that slot changes and the
             # cached newest sample is reported in between. This stays after
@@ -2749,6 +2788,8 @@ class ColmiRingApiClient:
             "skin_temperature": temperature_value,
             "skin_temperature_timestamp": temperature_timestamp,
             "temperature_monitoring": temperature_monitoring,
+            "supports_blood_oxygen": supports_blood_oxygen,
+            "spo2_monitoring": spo2_monitoring,
             # Whole-day (timestamp, ms) series for the backfill manager.
             "hrv_entries": hrv_entries,
             "hr_entries": hr_entries,
@@ -2940,6 +2981,22 @@ class ColmiRingApiClient:
             await asyncio.sleep(0.5)
             try:
                 return await conn.get_temp_pref()
+            except ColmiRingApiClientError:
+                return echoed
+
+    async def async_set_spo2_monitoring(self, enabled: bool) -> bool:
+        """
+        Write the all-day blood-oxygen monitoring preference, then read it back.
+
+        Mirrors the HRV/temperature paths: the ring answers the 0x2C write with
+        the preference frame itself, so the write doubles as the confirmation,
+        and the read after it is the check. Returns the state the ring reports.
+        """
+        async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
+            echoed = await conn.set_spo2_pref(enabled)
+            await asyncio.sleep(0.5)
+            try:
+                return await conn.get_spo2_pref()
             except ColmiRingApiClientError:
                 return echoed
 

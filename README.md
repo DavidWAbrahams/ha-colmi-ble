@@ -26,17 +26,18 @@ bluetooth_proxy:
 ```
 
 # Ring buying advice
+
 Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user or want temperature. The R09/R10 sit in between (upgraded sensors like the R08, but no physical button).
 
-| Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature | Comments |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| R02 / R03 | ✅ | ❌ | 1hz | - | - |
-| R06 | ✅ | ❌ | 1hz | High water resistance for swimmers | Bigger shell, less comfortable |
-| R08 | ✅ | ✅ | 25hz | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
-| R09 | ✅ | ✅ | 25hz | Concave shape | I personally dislike the concave shape. |
-| R10 | ✅ | ❓ (Unclear) | 25hz? | None (Assumed) | Supposedly identical to R09. Untested. |
-| R12 | ✅ | ❓ | 25hz? | Small LCD screen | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
-| Yucheng R20/88/90 | ✅ | ✅ | ❌ | No gestures! | minimal support incase you get shipped a clone |
+| Model             | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature                     | Comments                                                             |
+| :---------------- | :--------------------------: | :--------------: | :------------ | :---------------------------------- | :------------------------------------------------------------------- |
+| R02 / R03         |              ✅              |        ❌        | 1hz           | -                                   | -                                                                    |
+| R06               |              ✅              |        ❌        | 1hz           | High water resistance for swimmers  | Bigger shell, less comfortable                                       |
+| R08               |              ✅              |        ✅        | 25hz          | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation.                     |
+| R09               |              ✅              |        ✅        | 25hz          | Concave shape                       | I personally dislike the concave shape.                              |
+| R10               |              ✅              |   ❓ (Unclear)   | 25hz?         | None (Assumed)                      | Supposedly identical to R09. Untested.                               |
+| R12               |              ✅              |        ❓        | 25hz?         | Small LCD screen                    | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
+| Yucheng R20/88/90 |              ✅              |        ✅        | ❌            | No gestures!                        | minimal support incase you get shipped a clone                       |
 
 Be VERY careful which listing you buy on AliExpress. Many listings are clones with poorly translated apps and no 3rd party support. Do not trust the model number alone. You want a listing that either explicitly says Colmi brand, or mentions the QRing app. (Check the user manual PDF. It will have a QR code for the app.) This integration is compatible with QRing, not JRing/RWFit clones. It MINIMALLY supports some SmartHealth clones.
 
@@ -48,7 +49,9 @@ If for some reason autodiscovery doesn't work, try going to Settings -> Devices 
 
 # A note on SpO2
 
-The ring's SpO2 (blood oxygen) reading may be a larger battery drain than heart rate, which is why Colmi's own firmware doesn't sample it automatically and there is no automatic sampling rate here either. The "Read SpO2" button triggers an on-demand measurement. You can automate pressing that button in Home Assistant as you wish, understanding that battery life will be reduced.
+The ring can sample SpO2 (blood oxygen) two ways. The **Monitor SpO2** switch turns on the ring's own all-day background logging, so it records a blood-oxygen value into each slot of its day whether or not Home Assistant is in range (the ring picks its own cadence, and there is no interval to set, like HRV). That history is what the SpO2 sensor graphs; the switch shows the ring's answer on the last poll, so a change made in a vendor app shows up here too. Rings whose firmware reports no blood-oxygen capability are never asked, and the switch stays greyed out instead of pretending to control a feature the device lacks.
+
+Separately, the **Read SpO2** button triggers a single on-demand measurement. That is useful for an occasional reading, and you can automate pressing it in Home Assistant as you wish - but for an ongoing trend prefer the Monitor SpO2 switch, since a background-logging ring samples on its own schedule without repeated on-demand wakeups. Background SpO2 sampling may be a larger battery drain than heart rate, so it is opt-in like the other monitors.
 
 # Filling in the gaps (backfill)
 
@@ -58,9 +61,9 @@ The ring doesn't stop measuring, though. It keeps logging heart rate and activit
 
 # Gestures
 
-| Switch           | What it does                                                                                                                                                                                                                                                        | What it costs                                                                                                                                                                                                        |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                                                                  | Shares the Bluetooth link: heart rate, battery and steps keep updating while it is on; turns itself off after a configurable timeout (default unlimited)                                                             |
+| Switch           | What it does                                                                                                                                                                                   | What it costs                                                                                                                                                                                               |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                      | Shares the Bluetooth link: heart rate, battery and steps keep updating while it is on; turns itself off after a configurable timeout (default unlimited)                                                    |
 | `Motion Stream`  | Makes the ring stream raw accelerometer data continuously. The integration derives gestures from that stream (i.e. `Raised hand` - see below), and the raw values are published as sensors too | Takes the link exclusively, so health metrics freeze while it is on, and it drains the battery quickly; turns itself off after a configurable number of minutes (30 by default, restarted on every gesture) |
 
 These are both behind switches to conserve battery power.
@@ -70,10 +73,10 @@ firmware sends one sample per second, meaning rapid movement is lost. So the ges
 you flash the 4 Hz firmware mentioned below. How long a pose must be held is configurable in the
 integration's options.
 
-| Gesture       | Fires when                                                                                                                                                                                                                            |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hand_still`  | your hand stays roughly motionless for the hold time                                                                                                                                                                                  |
-| `hand_flip`   | you hold one pose (e.g. palm up), quickly turn your hand 180°, and hold the opposite pose (palm down)                                                                                                                                 |
+| Gesture       | Fires when                                                                                                                     |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `hand_still`  | your hand stays roughly motionless for the hold time                                                                           |
+| `hand_flip`   | you hold one pose (e.g. palm up), quickly turn your hand 180°, and hold the opposite pose (palm down)                          |
 | `raised_hand` | your hand stays roughly motionless _and_ raised - the `Vertical Angle` sensor above ~70° - for the hold time (4 s by default). |
 
 Each gesture also has a matching _event entity_ (`event.<ring>_wave`, `event.<ring>_hand_still`,
@@ -129,4 +132,5 @@ there are two configuration options to manually adjust the endpoints.
 Some of these rings emit dubious metrics like blood pressure, blood sugar, ECG, etc. On a $20 optical ring there is no hardware sensor for them. They are probably correlational nonsense, so I don't expose them.
 
 # Related projects
+
 If you find that the accuracy or frequency of these sensors is not good enough for you, consider using my [Sensor Fusion integration](https://github.com/DavidWAbrahams/hass-sensor-fusion) to combine readings from multiple cheap rings. Wear 4 rings to get updates 4x as frequently, with less bias.

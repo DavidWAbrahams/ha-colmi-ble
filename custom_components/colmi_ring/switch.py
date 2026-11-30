@@ -54,6 +54,15 @@ verified ``0x3A`` frame carries only the enable byte - and its state is the
 ring's answer on the last poll. Rings without the capability are never queried,
 so the switch stays greyed out rather than pretending to control a feature the
 firmware lacks.
+
+``Monitor SpO2`` is the same idea on ``0x2C`` for rings whose capability bit
+reports blood oxygen: it decides whether the ring samples a blood-oxygen value
+into its day at all, which is what decides whether any SpO2 ``big-data`` history
+(type ``0x2A``) exists for the SpO2 sensor to read. Like the HRV switch it has
+no interval knob - the ring fixes its own sampling cadence - and its state is
+the ring's answer on the last poll. Rings without the capability are never
+queried, so the switch stays greyed out rather than pretending to control a
+feature the firmware lacks.
 """
 
 from __future__ import annotations
@@ -84,6 +93,7 @@ TOUCH_UNIQUE_ID_SUFFIX = "colmi_ring_touch_control"
 HR_LOGGING_UNIQUE_ID_SUFFIX = "colmi_ring_hr_logging"
 HRV_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_hrv_monitoring"
 TEMP_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_temp_monitoring"
+SPO2_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_spo2_monitoring"
 
 # Kept as the stream's suffix so existing entities keep their unique ids.
 UNIQUE_ID_SUFFIX = STREAM_UNIQUE_ID_SUFFIX
@@ -119,6 +129,10 @@ async def async_setup_entry(
         ColmiRingTemperatureMonitoringSwitch(
             coordinator=entry.runtime_data.coordinator
         ),
+        # And for blood oxygen: offered to every Colmi ring but unavailable
+        # unless the ring answered the 0x2C capability/preference query, which
+        # only rings with the blood-oxygen capability do.
+        ColmiRingSpo2MonitoringSwitch(coordinator=entry.runtime_data.coordinator),
     ]
     # The touch switch follows the manager rather than the model name, so there
     # is one source for "this ring has a touch surface" (see __init__).
@@ -609,4 +623,85 @@ class ColmiRingTemperatureMonitoringSwitch(ColmiRingEntity, SwitchEntity):
 
     async def async_turn_off(self, **_kwargs: object) -> None:
         """Tell the ring to stop recording skin temperature all day."""
+        await self._async_set_monitoring(False)
+
+
+class ColmiRingSpo2MonitoringSwitch(ColmiRingEntity, SwitchEntity):
+    """
+    Turn the ring's all-day blood-oxygen monitoring on and off.
+
+    This is the ``0x2C`` preference: with it off the ring never samples blood
+    oxygen and answers every SpO2 ``big-data`` history query empty, so the SpO2
+    sensor has nothing to graph. Like the ``0x38`` HRV switch there is no
+    interval to expose - the ring fixes its own sampling cadence - and the state
+    shown is the ring's answer on the last poll, not the last request.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Monitor SpO2"
+    _attr_icon = "mdi:water-percent"
+    # Same reasoning as the other monitoring switches: this entity explains an
+    # empty SpO2 sensor, so it belongs under Controls, not in a collapsed
+    # Configuration section.
+    _attr_entity_registry_enabled_default = True
+
+    def __init__(self, coordinator: ColmiRingDataUpdateCoordinator) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.config_entry.entry_id}_{SPO2_MONITORING_UNIQUE_ID_SUFFIX}"
+        )
+
+    def _current_state(self) -> bool | None:
+        """The ring's last reported preference, or None when unknown."""
+        data = self.coordinator.data
+        if not data:
+            return None
+        value = data.get("spo2_monitoring")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def is_on(self) -> bool:
+        """Whether the ring reported all-day blood-oxygen monitoring enabled."""
+        return self._current_state() is True
+
+    @property
+    def available(self) -> bool:
+        """
+        Available when the ring has answered the 0x2C query.
+
+        Rings whose capability bit rules out blood oxygen are never asked, so
+        their state stays unknown and the switch stays greyed out rather than
+        pretending to control something the firmware does not have.
+        """
+        return super().available and self._current_state() is not None
+
+    async def _async_set_monitoring(self, enabled: bool) -> None:
+        """Write the preference and refresh so the state shows the ring's."""
+        self._assert_ring_free()
+        client = self.coordinator.config_entry.runtime_data.client
+        try:
+            result = await client.async_set_spo2_monitoring(enabled)
+        except ColmiRingApiClientError as err:
+            LOGGER.warning(
+                "Failed to set Colmi ring blood-oxygen monitoring to %s: %s",
+                "on" if enabled else "off",
+                err,
+            )
+            raise HomeAssistantError(
+                f"Could not change blood-oxygen monitoring on the ring: {err}"
+            ) from err
+        LOGGER.debug(
+            "Colmi ring blood-oxygen monitoring set to %s, ring now reports: %s",
+            "on" if enabled else "off",
+            result,
+        )
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_on(self, **_kwargs: object) -> None:
+        """Tell the ring to start recording blood oxygen all day."""
+        await self._async_set_monitoring(True)
+
+    async def async_turn_off(self, **_kwargs: object) -> None:
+        """Tell the ring to stop recording blood oxygen all day."""
         await self._async_set_monitoring(False)
