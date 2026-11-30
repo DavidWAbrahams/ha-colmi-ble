@@ -63,6 +63,23 @@ ignore = [
     "T", # console output is the entire point of these scripts
     "TC", # type-checking blocks add ceremony without startup-cost benefit here
 ]
+# tests/ mirrors the dev-only exemptions above: conftest stubs Home Assistant
+# with loosely typed magic classes, fixtures are requested for their side
+# effects (so the arg looks "unused"), the harness wrappers call into scripts/
+# by path, and the codec tests build packets and freeze clocks on purpose.
+"tests/*" = [
+    "ANN", # stub machinery and helpers carry loose annotations
+    "ARG", # fixtures requested for side effects read as unused args
+    "ASYNC", # asyncio shims reproduce real signatures, incl. timeout params
+    "DTZ", # tests build naive datetimes to pin codec clock behavior
+    "E501", # long golden vectors stay readable on one line
+    "INP001", # tests/ is intentionally not a package (pytest rootdir)
+    "PLC", "PLR", "PLW", # complexity/repetition are acceptable in checks
+    "RUF", # collection-sugar preferences are not worth churn here
+    "SIM", # simplification pressure would obscure test intent
+    "SLF001", # tests poke at codec internals on purpose
+    "TC", # typing imports stay at runtime; no TYPE_CHECKING ceremony in tests
+]
 
 [lint.flake8-pytest-style]
 fixture-parentheses = false
