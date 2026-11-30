@@ -26,13 +26,13 @@ bluetooth_proxy:
 ```
 
 # Ring buying advice
-Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user, or an R09 if you need a skin temperature sensor.
+Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user. The R09/R10 sit in between (good accelerometer like to R08, but no physical button).
 
 | Model | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature | Comments |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | R02 / R03 | ✅ | ❌ | 1hz | - | - |
 | R06 | ✅ | ❌ | 1hz | High water resistance for swimmers | Bigger shell, less comfortable |
-| R08 | ✅ | ✅ | 1hz | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
+| R08 | ✅ | ✅ | 25hz | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation. |
 | R09 | ✅ | ✅ | 25hz | Concave shape | I personally dislike the concave shape. |
 | R10 | ✅ | ❓ (Unclear) | 25hz? | None (Assumed) | Supposedly identical to R09. Untested. |
 | R12 | ✅ | ❓ | 25hz? | Small LCD screen | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
