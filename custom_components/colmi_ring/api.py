@@ -45,6 +45,7 @@ from .colmi_codec import (
     r08,
     real_time,
     reboot,
+    sleep,
     spo2,
     steps,
     stress,
@@ -255,6 +256,14 @@ TOUCH_ECHO_TIMEOUT_S = 5.0
 #   :data:`blink_twice.CMD_BLINK_TWICE` with the same opcode and a zeroed
 #   payload, but ``0x10`` is never in the handler table, so every blink would
 #   otherwise log a fresh WARNING; the reply is the command's only ACK.
+# NOTE: ``0xBA`` (``ba ee ...``, empty body) is deliberately *not* listed here
+# yet. It is not a reply to any poll command (reproduced by replaying the whole
+# ``async_get_data`` sequence on R08 firmware RT08_V3.1, 2026-11), which means
+# it is unsolicited -- and an unsolicited empty-body frame is exactly what a
+# "new data ready" doorbell looks like (cf. the ``0x73`` notification subs). We
+# keep its WARNING (which logs the full payload) until we can correlate a
+# natural sighting with a sensor change and decide whether to route it rather
+# than silence it.
 BENIGN_COMMANDS: frozenset[int] = frozenset(
     {
         r08.CMD_TOUCH_CONTROL,
@@ -302,6 +311,43 @@ HRV_SLOT_S = 30 * 60
 # The skin-temperature history (big-data 0x25) is a 30-minute slot grid too,
 # so it follows the same re-read cadence.
 TEMPERATURE_SLOT_S = 30 * 60
+# The sleep log (big-data 0x27) is recorded one stage at a time on the ring's
+# own five-minute grid while a night is in progress, so it is re-read on a
+# five-minute cadence: fresh enough that the reported stage tracks the sleeper
+# through the night, gentle enough not to re-probe the bulk channel on every
+# poll when the polling interval is shorter.
+SLEEP_SLOT_S = 5 * 60
+
+
+def _current_sleep_stage(
+    sessions: list[sleep.SleepSession], now: datetime
+) -> tuple[str | None, datetime | None]:
+    """
+    Return the (label, end-time) of the sleep stage that best matches ``now``.
+
+    Of every stage in every recorded session, the one covering ``now`` wins, so
+    the sensor's value tracks the sleeper through light/deep/rem/awake as the
+    night progresses. When no session spans ``now`` (the night ended, or the
+    ring clock is slightly off), the newest stage that began at or before
+    ``now`` is reported instead, which holds the last recorded stage rather than
+    dropping to unknown between the final refetch and a clock sync. Stages with
+    an unknown wire type yield a None label but still resolve their time.
+    """
+    covering: sleep.SleepStage | None = None
+    previous: sleep.SleepStage | None = None
+    for session in sessions:
+        for stage in session.stages:
+            if stage.start_time <= now < stage.end_time:
+                if covering is None or stage.start_time >= covering.start_time:
+                    covering = stage
+            elif stage.start_time <= now and (
+                previous is None or stage.start_time >= previous.start_time
+            ):
+                previous = stage
+    chosen = covering or previous
+    if chosen is None:
+        return None, None
+    return chosen.label, chosen.end_time
 
 
 def _latest_sample_is_zero(
@@ -1360,6 +1406,15 @@ class _RingConnection:
         for _type, payload in frames:
             logs.extend(temperature.parse_temperature_blocks(payload))
         return logs
+
+    async def get_sleep_log(self, days_ago: int = 0) -> list[sleep.SleepSession]:
+        """Read the recorded sleep sessions (big-data 0x27)."""
+        frame = sleep.read_sleep_packet(days_ago)
+        frames = await self._bigdata_request(frame, big_data.TYPE_SLEEP)
+        sessions: list[sleep.SleepSession] = []
+        for _type, payload in frames:
+            sessions.extend(sleep.parse_sleep_sessions(payload))
+        return sessions
 
     async def get_steps(
         self, target: datetime, today: datetime | None = None
@@ -2508,6 +2563,12 @@ class ColmiRingApiClient:
         # once per slot and the cached day feeds the sensor in between.
         self._temp_log: temperature.TemperatureLog | None = None
         self._temp_slot: int | None = None
+        # The ring's recorded sleep sessions (big-data 0x27) and the five-min
+        # slot they were read for. The log grows one stage at a time while a
+        # night is in progress, so it is re-read at most once per slot; the
+        # cached sessions feed the sleep-stage sensor on every poll in between.
+        self._sleep_log: list[sleep.SleepSession] | None = None
+        self._sleep_slot: int | None = None
         # The ``3B 02`` enable the most recent touch session armed with, as
         # ``(app_type, sleep_minutes)``, or None if none ever went out. The
         # watchdog may need to re-send that same frame after the ring's own
@@ -2599,6 +2660,12 @@ class ColmiRingApiClient:
         # definite False skips the 0x37 read so the Stress sensor hides instead
         # of probing a feature the firmware lacks.
         supports_stress: bool | None = None
+        # Capability gate for sleep (the 0x27 history) from mNewSleepProtocol:
+        # True/False once the ring answers command 1, None while unknown. Older
+        # firmware that has no per-stage sleep log reports it off, so the Sleep
+        # Stage sensor stays hidden rather than probing a channel it cannot
+        # answer. Deduced from the reply, never from a model-name string.
+        supports_sleep: bool | None = None
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             try:
                 settings = await conn.get_hr_log_settings()
@@ -2680,6 +2747,10 @@ class ColmiRingApiClient:
                 caps.get("mSupportPressure"), bool
             ):
                 supports_stress = caps["mSupportPressure"]
+            if isinstance(caps, dict) and isinstance(
+                caps.get("mNewSleepProtocol"), bool
+            ):
+                supports_sleep = caps["mNewSleepProtocol"]
             await asyncio.sleep(0.5)
             # A ring that does not answer the HR log must not fail the whole
             # poll: every query above tolerates silence, and a firmware that
@@ -2794,6 +2865,15 @@ class ColmiRingApiClient:
                 conn, enabled=supports_temperature is not False
             )
 
+            # The sleep log rides the big-data channel and grows one five-minute
+            # stage at a time while a night is in progress, so it is re-read at
+            # most once per slot and the newest recorded stage is reported in
+            # between. Rings whose capability bit rules out per-stage sleep are
+            # never probed.
+            sleep_stage = await self._async_sleep_reading(
+                conn, enabled=supports_sleep is not False
+            )
+
             # Yesterday's ring logs extend the backfill time series only;
             # every live sensor value above stays strictly today-based.
             # ``prev_day`` reports which earlier day was answered this poll so
@@ -2833,6 +2913,9 @@ class ColmiRingApiClient:
             "temperature_monitoring": temperature_monitoring,
             "supports_blood_oxygen": supports_blood_oxygen,
             "spo2_monitoring": spo2_monitoring,
+            "supports_sleep": supports_sleep,
+            # The sleep stage the sleeper is in right now (label), or None.
+            "sleep_stage": sleep_stage,
             # Whole-day (timestamp, ms) series for the backfill manager.
             "hrv_entries": hrv_entries,
             "hr_entries": hr_entries,
@@ -2990,6 +3073,62 @@ class ColmiRingApiClient:
             self._ring_address,
         )
         return None
+
+    async def _async_sleep_reading(
+        self, conn: _RingConnection, *, enabled: bool
+    ) -> str | None:
+        """
+        Return the sleep stage label covering now, refetched per slot.
+
+        The ring appends a five-minute stage at a time while a night is in
+        progress, so the 0x27 history is re-read only when the five-minute slot
+        number changes; between slots the cached sessions feed the sensor. Of
+        all recorded sessions, the stage covering the current time is reported
+        (the newest stage when no session spans now), so the value tracks the
+        sleeper through light/deep/rem/awake. Rings whose capability bit rules
+        out per-stage sleep are never probed.
+        """
+        if not enabled:
+            self._sleep_slot = None
+            self._sleep_log = None
+            return None
+        now = date_utils.now()
+        slot = int(now.timestamp()) // SLEEP_SLOT_S
+        if slot != self._sleep_slot:
+            self._sleep_slot = slot
+            self._sleep_log = await self._async_read_sleep(conn)
+        sessions = self._sleep_log
+        if not sessions:
+            return None
+        label, _ts = _current_sleep_stage(sessions, now)
+        return label
+
+    async def _async_read_sleep(
+        self, conn: _RingConnection
+    ) -> list[sleep.SleepSession] | None:
+        """
+        Read the recorded sleep sessions (big-data 0x27), or None when empty.
+
+        A ring with nothing recorded answers short (or not at all); that clears
+        the cached sessions, and the next attempt waits for the next five-minute
+        slot rather than re-probing every poll. ``days_ago=0`` is what returns
+        the current day's in-progress night.
+        """
+        try:
+            sessions = await conn.get_sleep_log()
+        except ColmiRingApiClientError:
+            LOGGER.debug(
+                "Colmi ring %s did not answer sleep history query",
+                self._ring_address,
+            )
+            return self._sleep_log  # a failed fetch keeps the cached sessions
+        if not sessions:
+            LOGGER.debug(
+                "Colmi ring %s reported an empty sleep history",
+                self._ring_address,
+            )
+            return None
+        return sessions
 
     async def _async_read_hrv(self, conn: _RingConnection) -> hrv_history.HrvLog | None:
         """

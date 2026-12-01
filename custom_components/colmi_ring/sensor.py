@@ -120,6 +120,19 @@ COLMI_ENTITY_DESCRIPTIONS = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=0,
     ),
+    # The sleep stage the sleeper is in right now, sourced from the Colmi
+    # big-data 0x27 log (gated on the ring's per-stage sleep capability, see
+    # available below). One of the ring's four stages; the value moves through
+    # them as the night progresses, so it reads as a text sensor rather than a
+    # number. Yucheng rings keep their sleep in a different log and are not
+    # given this entity.
+    SensorEntityDescription(
+        key="sleep_stage",
+        name="Sleep Stage",
+        icon="mdi:sleep",
+        device_class=SensorDeviceClass.ENUM,
+        options=["awake", "deep", "light", "rem"],
+    ),
 )
 
 
@@ -285,6 +298,7 @@ class ColmiRingSensor(ColmiRingEntity, SensorEntity):
         "hrv": "supports_hrv",
         "stress": "supports_stress",
         "skin_temperature": "supports_temperature",
+        "sleep_stage": "supports_sleep",
     }
 
     @property
