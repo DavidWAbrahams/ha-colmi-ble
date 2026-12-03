@@ -317,37 +317,122 @@ TEMPERATURE_SLOT_S = 30 * 60
 # through the night, gentle enough not to re-probe the bulk channel on every
 # poll when the polling interval is shorter.
 SLEEP_SLOT_S = 5 * 60
+# For how long after a recorded sleep session ends we still call the sleeper
+# "awake" rather than dropping straight to unknown. The ring stops logging a
+# session at wake-up but (verified on a real night) never records an AWAKE
+# stage, so the log simply ends on the last light/deep/rem block. A short grace
+# window reports that wake transition as ``awake`` - covering a couple of the
+# five-minute re-reads so the change is stable, not flappy - and then releases
+# to unknown so the sensor never pins a night's final stage for hours.
+SLEEP_AWAKE_GRACE = timedelta(minutes=30)
+# How many consecutive failed poll cycles' worth of age makes a cached sleep
+# stage stale enough to stop reporting (see ``sleep_stage_is_stale``). The
+# sleep log only advances while the ring is reachable, so a stage that was
+# current at the last good poll but has not been refreshed since is old radio
+# news once the ring has been gone this long; reporting it as "now" is wrong.
+SLEEP_STALE_POLL_CYCLES = 3
+# The ring logs steps in 15-minute bins (``steps.SportDetail.time_index``), not
+# five-minute periods, so an activity threshold is expressed per bin. While a
+# person sleeps a bin records near zero; only genuine walking clears this bar,
+# so a freshest recent bin above it means the wearer is up and moving and we
+# call sleep "awake" regardless of what the (lagging) sleep log still shows --
+# until the ring records a fresh sleep stage covering the current time.
+SLEEP_AWAKE_STEPS_PER_BIN = 200
+# A step bin is "the wearer is active right now" only while it is the current,
+# still-in-progress bin: its start lies within one bin width of now. An older
+# active bin (a walk from an hour ago) must not keep the sensor "awake".
+SLEEP_ACTIVE_BIN_WINDOW = timedelta(minutes=15)
 
 
 def _current_sleep_stage(
     sessions: list[sleep.SleepSession], now: datetime
-) -> tuple[str | None, datetime | None]:
+) -> tuple[str | None, datetime | None, bool]:
     """
-    Return the (label, end-time) of the sleep stage that best matches ``now``.
+    Return the (label, end-time, covering) of the stage that matches ``now``.
 
-    Of every stage in every recorded session, the one covering ``now`` wins, so
-    the sensor's value tracks the sleeper through light/deep/rem/awake as the
-    night progresses. When no session spans ``now`` (the night ended, or the
-    ring clock is slightly off), the newest stage that began at or before
-    ``now`` is reported instead, which holds the last recorded stage rather than
-    dropping to unknown between the final refetch and a clock sync. Stages with
-    an unknown wire type yield a None label but still resolve their time.
+    ``covering`` is True only when a recorded stage actually spans ``now``
+    (a fresh reading from the ring), as opposed to the end-grace fallback.
+
+    A stage covering ``now`` wins outright, so the value tracks the sleeper
+    through light/deep/rem as the night progresses. Once ``now`` passes the
+    recorded sessions there is no stage to report, so rather than pinning the
+    last one (a ring ends a night on light and, verified on a real night, never
+    records an awake stage) we report ``awake`` for a bounded grace window past
+    the newest session's end - the wake transition - and then ``None`` so the
+    sensor self-clears instead of holding a finished night's final stage for
+    hours. The returned end-time is that newest session's end (its "wakeup"),
+    or None when no session has begun yet; the caller does not key off it.
+
+    Sessions that begin in the future (a ring clock slightly ahead) are ignored,
+    so a not-yet-started night cannot cover ``now``. Stages with an unknown wire
+    type still yield their (awake/None) label by window.
     """
     covering: sleep.SleepStage | None = None
-    previous: sleep.SleepStage | None = None
+    ended: datetime | None = None
     for session in sessions:
-        for stage in session.stages:
-            if stage.start_time <= now < stage.end_time:
-                if covering is None or stage.start_time >= covering.start_time:
-                    covering = stage
-            elif stage.start_time <= now and (
-                previous is None or stage.start_time >= previous.start_time
-            ):
-                previous = stage
-    chosen = covering or previous
-    if chosen is None:
-        return None, None
-    return chosen.label, chosen.end_time
+        # A session that starts after ``now`` has not begun; skip it so its
+        # end-time cannot seed the grace window of a night still to come.
+        if session.start_time > now:
+            continue
+        stage = session.stage_at(now)
+        if stage is not None and (
+            covering is None or stage.start_time >= covering.start_time
+        ):
+            covering = stage
+        # The newest session that has begun sets the wake boundary.
+        if ended is None or session.end_time > ended:
+            ended = session.end_time
+    if covering is not None:
+        return covering.label, covering.end_time, True
+    if ended is not None and now < ended + SLEEP_AWAKE_GRACE:
+        return "awake", ended, False
+    return None, ended, False
+
+
+def sleep_stage_is_stale(
+    updated: datetime | None,
+    now: datetime,
+    poll_interval: timedelta,
+    cycles: int = SLEEP_STALE_POLL_CYCLES,
+) -> bool:
+    """
+    True if a cached sleep stage is too old to still report as "now".
+
+    The sleep log only advances while the ring is reachable: a stage that was
+    current at the last good poll keeps being returned from the cache on every
+    failed poll (the coordinator keeps the last data through its tolerance), so
+    with the ring genuinely out of range the value would freeze indefinitely.
+    Once the ring has been unreachable for ``cycles`` poll intervals the cached
+    stage is old enough that reporting it as the sleeper's current stage is
+    wrong, so the sensor drops to unknown instead. A missing timestamp is not
+    treated as stale (nothing has been reported to clear).
+    """
+    if updated is None:
+        return False
+    return (now - updated).total_seconds() > cycles * poll_interval.total_seconds()
+
+
+def _recent_steps_active(
+    sport_bins: list[tuple[datetime, int, int, float]],
+    now: datetime,
+    threshold: int = SLEEP_AWAKE_STEPS_PER_BIN,
+    window: timedelta = SLEEP_ACTIVE_BIN_WINDOW,
+) -> bool:
+    """
+    True if the freshest recent step bin shows enough walking to mean "up".
+
+    ``sport_bins`` are ``(timestamp, steps, meters, kcal)`` per 15-minute bin.
+    The newest bin whose timestamp is within ``window`` of ``now`` is the one
+    still being filled; when it already records more than ``threshold`` steps
+    the wearer is demonstrably walking, so sleep cannot be in progress even if
+    the lagging sleep log has not yet caught up. Bins older than the window are
+    a past walk, not activity happening now.
+    """
+    fresh = [b for b in sport_bins if timedelta(0) <= now - b[0] <= window]
+    if not fresh:
+        return False
+    newest = max(fresh, key=lambda b: b[0])
+    return newest[1] > threshold
 
 
 def _latest_sample_is_zero(
@@ -2869,9 +2954,16 @@ class ColmiRingApiClient:
             # stage at a time while a night is in progress, so it is re-read at
             # most once per slot and the newest recorded stage is reported in
             # between. Rings whose capability bit rules out per-stage sleep are
-            # never probed.
-            sleep_stage = await self._async_sleep_reading(
-                conn, enabled=supports_sleep is not False
+            # never probed. A ring off the finger or on the charger reports the
+            # stage unknown: we cannot tell whether the wearer is asleep
+            # elsewhere or simply away, so we do not guess from the cached log.
+            # A fresh step bin over threshold also forces ``awake``: walking is
+            # inconsistent with sleep even before the ring records the change.
+            sleep_stage, sleep_stage_timestamp = await self._async_sleep_reading(
+                conn,
+                enabled=supports_sleep is not False,
+                off_wrist=bool(battery_charging) or bool(hr_zero_reading),
+                sport_bins=sport_bins,
             )
 
             # Yesterday's ring logs extend the backfill time series only;
@@ -2916,6 +3008,11 @@ class ColmiRingApiClient:
             "supports_sleep": supports_sleep,
             # The sleep stage the sleeper is in right now (label), or None.
             "sleep_stage": sleep_stage,
+            # Wall-clock time this stage value was produced, so the coordinator
+            # can drop it to unknown once the ring has been unreachable long
+            # enough that a cached stage can no longer be "now" (see the sleep
+            # staleness gate in the sensor/coordinator).
+            "sleep_stage_timestamp": sleep_stage_timestamp,
             # Whole-day (timestamp, ms) series for the backfill manager.
             "hrv_entries": hrv_entries,
             "hr_entries": hr_entries,
@@ -3075,33 +3172,54 @@ class ColmiRingApiClient:
         return None
 
     async def _async_sleep_reading(
-        self, conn: _RingConnection, *, enabled: bool
-    ) -> str | None:
+        self,
+        conn: _RingConnection,
+        *,
+        enabled: bool,
+        off_wrist: bool,
+        sport_bins: list[tuple[datetime, int, int, float]],
+    ) -> tuple[str | None, datetime | None]:
         """
-        Return the sleep stage label covering now, refetched per slot.
+        Return (sleep stage label covering now, timestamp), refetched per slot.
 
         The ring appends a five-minute stage at a time while a night is in
         progress, so the 0x27 history is re-read only when the five-minute slot
         number changes; between slots the cached sessions feed the sensor. Of
-        all recorded sessions, the stage covering the current time is reported
-        (the newest stage when no session spans now), so the value tracks the
-        sleeper through light/deep/rem/awake. Rings whose capability bit rules
-        out per-stage sleep are never probed.
+        all recorded sessions the stage covering now wins, past the session end
+        a bounded ``awake`` grace window reports the wake transition, and beyond
+        that the value clears (see :func:`_current_sleep_stage`). Rings whose
+        capability bit rules out per-stage sleep are never probed.
+
+        Two overrides beat a merely recorded (lagging) stage. Walking - a fresh
+        15-minute step bin over threshold (see :func:`_recent_steps_active`) -
+        forces ``awake``, because up-and-moving is inconsistent with sleep even
+        before the ring records it; a stage that genuinely covers now (a fresh
+        reading) still proves otherwise and wins. When the ring is off the finger
+        or on the charger (``off_wrist``) the stage is reported unknown: a removed
+        ring cannot tell us whether the wearer is asleep elsewhere or simply
+        away, so guessing from a cached night's log would be wrong either way.
+        The log is still refetched on its slot so the value resumes the moment
+        the ring is worn again.
         """
         if not enabled:
             self._sleep_slot = None
             self._sleep_log = None
-            return None
+            return None, None
         now = date_utils.now()
         slot = int(now.timestamp()) // SLEEP_SLOT_S
         if slot != self._sleep_slot:
             self._sleep_slot = slot
             self._sleep_log = await self._async_read_sleep(conn)
+        if off_wrist:
+            return None, now
+        active = _recent_steps_active(sport_bins, now)
         sessions = self._sleep_log
         if not sessions:
-            return None
-        label, _ts = _current_sleep_stage(sessions, now)
-        return label
+            return ("awake", now) if active else (None, None)
+        label, _end, covering = _current_sleep_stage(sessions, now)
+        if active and not covering:
+            return "awake", now
+        return label, now
 
     async def _async_read_sleep(
         self, conn: _RingConnection

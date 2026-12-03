@@ -6,6 +6,14 @@ from datetime import UTC, datetime, timedelta
 
 from colmi_codec import big_data, date_utils, sleep
 
+from custom_components.colmi_ring.api import (
+    SLEEP_ACTIVE_BIN_WINDOW,
+    SLEEP_AWAKE_GRACE,
+    _current_sleep_stage,
+    _recent_steps_active,
+    sleep_stage_is_stale,
+)
+
 # Fixed clock for deterministic day anchoring: the codec anchors sessions to
 # UTC midnight of date_utils.now(), so the test pins that to one instant.
 NOW = datetime(2026, 11, 11, 10, 30, 0, tzinfo=UTC)
@@ -142,3 +150,119 @@ def test_multiple_sessions_in_one_payload(monkeypatch) -> None:
     assert sessions[0].stages[0].label == "deep"
     assert sessions[1].stages[0].label == "light"
     assert sessions[1].start_time < sessions[0].start_time
+
+
+# --- current-stage selection (the live sensor value) -----------------------
+
+
+def _night() -> list[sleep.SleepSession]:
+    """One recorded night: start 02:00, end 08:00, light->deep->rem->light."""
+    payload = bytearray(
+        [0x01]
+        + _session(
+            0,
+            120,
+            480,
+            [
+                (sleep.STAGE_LIGHT, 60),
+                (sleep.STAGE_DEEP, 120),
+                (sleep.STAGE_REM, 60),
+                (sleep.STAGE_LIGHT, 120),
+            ],
+        )
+    )
+    return sleep.parse_sleep_sessions(payload)
+
+
+def test_current_stage_tracks_covering_window(monkeypatch) -> None:
+    _pin_now(monkeypatch)  # anchor the night to the same midnight as NOW
+    sessions = _night()
+    # Mid-deep (04:00) reports deep, not any neighbouring stage.
+    label, end, covering = _current_sleep_stage(
+        sessions, MIDNIGHT + timedelta(minutes=240)
+    )
+    assert label == "deep"
+    assert end is not None
+    assert covering is True
+    # Mid-rem (05:30) tracks forward through the night.
+    label, _end, _cov = _current_sleep_stage(sessions, MIDNIGHT + timedelta(minutes=330))
+    assert label == "rem"
+
+
+def test_current_stage_awake_within_grace_after_end(monkeypatch) -> None:
+    _pin_now(monkeypatch)
+    sessions = _night()  # session ends 08:00 (480)
+    end = MIDNIGHT + timedelta(minutes=480)
+    # Just past the last stage (08:05) but inside the grace window: awake,
+    # reported as a non-covering guess so fresh movement can still override it.
+    label, _end, covering = _current_sleep_stage(sessions, end + timedelta(minutes=5))
+    assert label == "awake"
+    assert covering is False
+    # A few minutes before the grace boundary still awake.
+    label, _end, _cov = _current_sleep_stage(
+        sessions, end + SLEEP_AWAKE_GRACE - timedelta(minutes=1)
+    )
+    assert label == "awake"
+
+
+def test_current_stage_clears_beyond_grace(monkeypatch) -> None:
+    _pin_now(monkeypatch)
+    sessions = _night()  # session ends 08:00 (480)
+    end = MIDNIGHT + timedelta(minutes=480)
+    # Past the grace window the value clears instead of pinning the final
+    # light stage (the bug: "light until 4pm").
+    label, _end, _cov = _current_sleep_stage(sessions, end + SLEEP_AWAKE_GRACE)
+    assert label is None
+    label, _end, _cov = _current_sleep_stage(sessions, end + timedelta(hours=8))
+    assert label is None
+
+
+def test_current_stage_before_session_starts_is_none(monkeypatch) -> None:
+    _pin_now(monkeypatch)
+    sessions = _night()  # session starts 02:00 (120)
+    # A not-yet-started night cannot cover or grace the current time.
+    label, _end, _cov = _current_sleep_stage(sessions, MIDNIGHT + timedelta(minutes=60))
+    assert label is None
+
+
+# --- movement override (steps heuristic) -----------------------------------
+
+
+def _bin(minute: int, steps: int) -> tuple[datetime, int, int, float]:
+    """One (timestamp, steps, meters, kcal) sport bin starting at a minute."""
+    return (MIDNIGHT + timedelta(minutes=minute), steps, 0, 0.0)
+
+
+def test_recent_steps_active_when_fresh_bin_over_threshold() -> None:
+    now = MIDNIGHT + timedelta(minutes=600)  # 10:00
+    # A current bin (within one 15-min window) with lots of walking -> active.
+    assert _recent_steps_active([_bin(590, 250)], now) is True
+    # The newest bin wins when several are fresh.
+    assert _recent_steps_active([_bin(585, 5), _bin(590, 260)], now) is True
+
+
+def test_recent_steps_inactive_when_quiet_or_stale() -> None:
+    now = MIDNIGHT + timedelta(minutes=600)
+    # A quiet current bin (sleeping / sitting) is not activity.
+    assert _recent_steps_active([_bin(590, 120)], now) is False
+    # A busy bin older than the window is a past walk, not activity now.
+    past = now - (SLEEP_ACTIVE_BIN_WINDOW + timedelta(minutes=1))
+    assert _recent_steps_active([(past, 999, 0, 0.0)], now) is False
+    # No bins at all.
+    assert _recent_steps_active([], now) is False
+
+
+# --- cached-stage staleness (ring out of range) ----------------------------
+
+
+def test_sleep_stage_is_stale_after_cycle_budget() -> None:
+    poll = timedelta(minutes=15)
+    now = datetime(2026, 11, 11, 12, 0, 0, tzinfo=UTC)
+    # None timestamp is never treated as stale.
+    assert sleep_stage_is_stale(None, now, poll) is False
+    # Just under the budget is fresh.
+    fresh = now - poll * 2
+    assert sleep_stage_is_stale(fresh, now, poll) is False
+    # Past the budget (cycles * interval) is stale.
+    stale = now - poll * 4
+    assert sleep_stage_is_stale(stale, now, poll) is True

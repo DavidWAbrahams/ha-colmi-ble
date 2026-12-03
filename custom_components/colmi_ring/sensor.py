@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 
 from homeassistant.components.sensor import (
@@ -22,6 +23,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 
+from .api import sleep_stage_is_stale
 from .const import (
     CONF_DEVICE_FAMILY,
     FAMILY_YCBT,
@@ -31,7 +33,6 @@ from .entity import ColmiRingEntity
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from datetime import datetime
 
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -289,7 +290,25 @@ class ColmiRingSensor(ColmiRingEntity, SensorEntity):
         data = self.coordinator.data
         if not data:
             return None
-        return data.get(self.entity_description.key)
+        key = self.entity_description.key
+        value = data.get(key)
+        if key == "sleep_stage" and self._sleep_stage_is_stale(data):
+            # The sleep log only advances while the ring is reachable, so a
+            # stage the coordinator keeps serving from its cache after the ring
+            # has been out of range for a few poll cycles can no longer be
+            # "now"; drop it to unknown rather than freeze the last known stage.
+            return None
+        return value
+
+    def _sleep_stage_is_stale(self, data: dict[str, object]) -> bool:
+        """True when a cached sleep stage is too old to still report as now."""
+        updated = data.get("sleep_stage_timestamp")
+        poll = self.coordinator.update_interval or timedelta(minutes=5)
+        return sleep_stage_is_stale(
+            updated if isinstance(updated, datetime) else None,
+            datetime.now(tz=UTC),
+            poll,
+        )
 
     # Sensors whose presence depends on a capability the Colmi firmware reports
     # at connect time: key on the entity, value on the coordinator data key that
