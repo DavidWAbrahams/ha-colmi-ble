@@ -7,7 +7,7 @@
                 "data": {
                     "address": "Address",
                     "device_family": "Ring family",
-                    "lenient_connection": "Lenient Bluetooth connection mode (skip aggressive connection-parameter presets; try this if the ring is found but connecting always fails)"
+                    "lenient_connection": "Lenient Bluetooth mode. Try ONLY if connecting always fails."
                 }
             }
         },
