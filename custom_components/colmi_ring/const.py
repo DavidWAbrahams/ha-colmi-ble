@@ -180,6 +180,19 @@ def clamp_proximity_vote_margin(value: object) -> int:
 # statistics for old ranges); see plans/hr-backfill-plan.md.
 CONF_BACKFILL_ON_RECONNECT = "backfill_on_reconnect"
 
+# --- Lenient BLE connection parameters --------------------------------------
+#
+# Some ring firmwares (reported for R08/R10 on certain USB dongles, issue
+# #70) drop the GATT link when Home Assistant's bluetooth stack stages its
+# aggressive FAST/MEDIUM connection-parameter presets around a connect.
+# Enabling this option for an entry skips that staging for the entry's
+# ring only (see conn_params_policy.py). It starts life in the config
+# flow's first screen - a ring that needs it cannot finish setup without
+# it, and options do not exist until an entry does - and from then on the
+# options flow owns the value; the setup reads options first, data
+# second, so a mid-flight toggle wins over the value captured at setup.
+CONF_LENIENT_CONNECTION = "lenient_connection"
+
 # --- Motion / gesture detection -------------------------------------------
 #
 # Home Assistant event type fired by the gesture event entities and the

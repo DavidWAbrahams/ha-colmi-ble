@@ -21,11 +21,13 @@ from homeassistant.loader import async_get_loaded_integration
 
 from .api import ColmiRingApiClient
 from .backfill import BackfillManager
+from .conn_params_policy import register_lenient
 from .const import (
     CONF_BACKFILL_ON_RECONNECT,
     CONF_DEVICE_FAMILY,
     CONF_GESTURE_HOLD_FLIP_S,
     CONF_GESTURE_HOLD_STILL_S,
+    CONF_LENIENT_CONNECTION,
     CONF_WAVE_TIMEOUT,
     CONF_YCBT_MONITOR_INTERVAL,
     DOMAIN,
@@ -158,6 +160,20 @@ async def async_setup_entry(
     )
     family = entry.data.get(CONF_DEVICE_FAMILY, FAMILY_COLMI)
     ring_address = entry.data[CONF_ADDRESS]
+    # Some ring/dongle pairs drop the link when HA's bluetooth stack stages
+    # its aggressive connection-parameter presets (see conn_params_policy).
+    # The option lives in options (the options flow owns it), seeded from
+    # the config flow's answer stored in data; options win so a mid-flight
+    # toggle takes effect on the next reload. Registration is per-address
+    # in a shared registry, so multiple rings never overwrite each other.
+    lenient = bool(
+        entry.options.get(
+            CONF_LENIENT_CONNECTION,
+            entry.data.get(CONF_LENIENT_CONNECTION, False),
+        )
+    )
+    if lenient:
+        entry.async_on_unload(register_lenient(ring_address))
     # Model-gated features (the motion-stream generation below, the R08 touch
     # surface, the R08 hole axis) key off the advertisement name, which the
     # entry title only holds when discovery named the entry. Stamp the name

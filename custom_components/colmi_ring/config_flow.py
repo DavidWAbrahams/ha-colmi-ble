@@ -18,6 +18,7 @@ from .api import (
     ColmiRingApiClientCommunicationError,
     ColmiRingApiClientError,
 )
+from .conn_params_policy import register_lenient
 from .const import (
     CONF_BACKFILL_ON_RECONNECT,
     CONF_DEVICE_FAMILY,
@@ -26,6 +27,7 @@ from .const import (
     CONF_GESTURE_HOLD_RAISED_S,
     CONF_GESTURE_HOLD_STILL_S,
     CONF_HR_STALE_POLLS,
+    CONF_LENIENT_CONNECTION,
     CONF_MOTION_HOLE_AXIS,
     CONF_MOTION_LOG_SAMPLES,
     CONF_MOTION_SENSOR_UPDATE_S,
@@ -186,6 +188,8 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle a flow initialized by the user."""
         _errors = {}
         if user_input is not None:
+            lenient = bool(user_input.get(CONF_LENIENT_CONNECTION, False))
+            unregister = register_lenient(user_input[CONF_ADDRESS]) if lenient else None
             try:
                 await self._test_credentials(
                     ring_address=user_input[CONF_ADDRESS],
@@ -207,6 +211,12 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                     title=self._entry_title(user_input[CONF_ADDRESS]),
                     data=user_input,
                 )
+            finally:
+                # The probe's lenient override lasts only as long as the
+                # probe: the created entry's setup re-registers from the
+                # stored setting, so no half-applied policy leaks out.
+                if unregister is not None:
+                    unregister()
 
         return self.async_show_form(
             step_id="user",
@@ -234,6 +244,10 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Optional(
+                        CONF_LENIENT_CONNECTION,
+                        default=False,
+                    ): selector.BooleanSelector(),
                 },
             ),
             errors=_errors,
@@ -344,6 +358,17 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_BACKFILL_ON_RECONNECT,
                         default=self.config_entry.options.get(
                             CONF_BACKFILL_ON_RECONNECT, True
+                        ),
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_LENIENT_CONNECTION,
+                        default=self.config_entry.options.get(
+                            CONF_LENIENT_CONNECTION,
+                            bool(
+                                self.config_entry.data.get(
+                                    CONF_LENIENT_CONNECTION, False
+                                )
+                            ),
                         ),
                     ): selector.BooleanSelector(),
                     # --- Proximity ("Seen by") vote tunables -----------------

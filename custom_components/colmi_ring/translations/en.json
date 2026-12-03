@@ -6,7 +6,8 @@
                 "description": "Address of your ring. This can by found a few different ways, but the easiest are visiting (your home assistant URL)/config/bluetooth/advertisement-monitor and finding something with a Name like R02_XXXX, R06_XXXX, R08_XXXX or R10_XXXX OR using Gadgetbridge on Android. The integration connects and verifies the protocol family before the device is added.",
                 "data": {
                     "address": "Address",
-                    "device_family": "Ring family"
+                    "device_family": "Ring family",
+                    "lenient_connection": "Lenient Bluetooth connection mode (skip aggressive connection-parameter presets; try this if the ring is found but connecting always fails)"
                 }
             }
         },
@@ -28,6 +29,7 @@
                     "hr_stale_after_polls": "Heart Rate goes Unknown after this many missed polls",
                     "poll_max_interval": "Poll the ring this often even if no new data is expected (minutes)",
                     "backfill_on_reconnect": "Recover samples recorded on the ring while out of Bluetooth range",
+                    "lenient_connection": "Lenient Bluetooth connection mode: skip Home Assistant's aggressive connection-parameter presets for this ring. Enable if setup fails with \"failed to discover services, device disconnected\" on a local USB Bluetooth adapter while the ring connects fine via an ESPHome proxy or a phone app.",
                     "proximity_samples_n": "Seen by: how many recent advertisements to remember when voting on which proxy is closest",
                     "proximity_top_k": "Seen by: how many of the strongest of those advertisements get a vote (the proxy with the most votes is credited)",
                     "proximity_vote_margin": "Seen by: how many more votes a neighboring proxy needs than the current one before the ring moves to it (higher = stickier)",
