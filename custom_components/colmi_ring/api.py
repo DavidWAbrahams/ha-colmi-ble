@@ -674,6 +674,12 @@ class _RingConnection:
                 name="Colmi Ring",
                 disconnected_callback=self._on_disconnect,
             )
+            # Timeline anchor for the setup steps below. Rings that reject the
+            # controller's connection parameters drop the link within a few
+            # hundred ms of the first GATT writes after connect (issue #70),
+            # so each step logs its offset from here: without it a field log
+            # cannot say *which* operation was in flight when the peer left.
+            linked_t0 = time.monotonic()
 
             # Newer Colmi firmware (R09 and some R08 builds) carries the
             # vendor channel on the second service family, and some units
@@ -737,7 +743,7 @@ class _RingConnection:
             ):
                 if owner is None or owner.get_characteristic(uuid) is None:
                     continue
-                await self._client.start_notify(uuid, self._handle_tx)
+                await self._async_start_notify_timed(uuid, linked_t0)
                 subscribed.append(uuid)
             if not subscribed:
                 LOGGER.warning(
@@ -789,6 +795,41 @@ class _RingConnection:
             ) from err
 
         return self
+
+    async def _async_start_notify_timed(self, uuid: str, linked_t0: float) -> None:
+        """
+        Subscribe to ``uuid``, logging its timing on the connect timeline.
+
+        INFO rather than DEBUG: when a ring drops the link a fraction of a
+        second after connecting (peer-initiated disconnect, GATT error 14,
+        issue #70), the CCCD writes are the only host operations in flight,
+        so this timing line is how a default-level user log comes to name
+        the failing characteristic. A failure also logs before re-raising,
+        naming the characteristic the peer died on.
+        """
+        LOGGER.info(
+            "Colmi ring %s: start_notify %s (+%.3fs since connect)",
+            self._address,
+            uuid,
+            time.monotonic() - linked_t0,
+        )
+        assert self._client is not None  # set just above by establish_connection
+        try:
+            await self._client.start_notify(uuid, self._handle_tx)
+        except BaseException:
+            LOGGER.warning(
+                "Colmi ring %s: start_notify %s failed (+%.3fs since connect)",
+                self._address,
+                uuid,
+                time.monotonic() - linked_t0,
+            )
+            raise
+        LOGGER.info(
+            "Colmi ring %s: start_notify %s done (+%.3fs since connect)",
+            self._address,
+            uuid,
+            time.monotonic() - linked_t0,
+        )
 
     def begin_transaction(self) -> None:
         """

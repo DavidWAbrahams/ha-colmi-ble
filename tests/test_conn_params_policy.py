@@ -2,9 +2,11 @@
 Tests for the address-gated connection-parameter policy (issue #70).
 
 The policy module keeps its gating logic (``make_gated``) separate from
-the habluetooth patching (``install``) precisely so the gate can be
+the habluetooth patching (``install``), and the kernel staging call
+(``_stage_relaxed``) separate from the gate, precisely so both can be
 exercised here without habluetooth installed: a fake ``orig`` stands in
-for the original ``_load_conn_params``.
+for the original ``_load_conn_params`` and a fake stage for the bluez
+management write.
 """
 
 from __future__ import annotations
@@ -87,6 +89,78 @@ def test_case_normalisation() -> None:
     assert policy.is_lenient("AA:BB:CC:DD:EE:FF")
     unregister()
     assert not policy.is_lenient("aa:bb:cc:dd:ee:ff")
+
+
+def test_registered_address_stages_relaxed_parameters(monkeypatch) -> None:
+    # The fix for "lenient mode only works after a reboot": skipping the
+    # preset leaves the FAST entry the previous attempt staged in the
+    # kernel, so a registered address must *write* relaxed values.
+    staged: list = []
+
+    def fake_stage(scanner, device):
+        staged.append((scanner, device.address))
+        return True
+
+    monkeypatch.setattr(policy, "_stage_relaxed", fake_stage)
+    calls: list = []
+    gated = policy.make_gated(_make_orig(calls))
+    policy.register_lenient("31:35:45:31:63:06")
+
+    scanner = SimpleNamespace(adapter_idx=0)
+    device = SimpleNamespace(address="31:35:45:31:63:06")
+    gated(None, scanner, device, "FAST", False, "desc")
+    gated(None, scanner, device, "MEDIUM", False, "desc")
+
+    assert staged == [(scanner, device.address)] * 2
+    assert calls == []  # the preset itself never reaches habluetooth
+
+
+def test_relaxed_values_are_the_documented_relaxations() -> None:
+    # 30-50 ms interval, latency 4, 5 s supervision timeout, in the units
+    # the bluez mgmt API wants; if these ever drift the BLE spec check in
+    # the module comment needs revisiting, so pin them here.
+    assert (
+        policy._RELAXED_MIN_INTERVAL,  # noqa: SLF001
+        policy._RELAXED_MAX_INTERVAL,  # noqa: SLF001
+        policy._RELAXED_LATENCY,  # noqa: SLF001
+        policy._RELAXED_TIMEOUT,  # noqa: SLF001
+    ) == (0x0018, 0x0028, 4, 500)
+
+
+def test_stage_failure_still_skips_preset(monkeypatch) -> None:
+    # Fail open: a staging blow-up must not escape into habluetooth's
+    # connect path, and must not forward the preset either.
+    def boom(scanner, device):
+        msg = "nope"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(policy, "_stage_relaxed", boom)
+    calls: list = []
+    gated = policy.make_gated(_make_orig(calls))
+    policy.register_lenient("31:35:45:31:63:06")
+
+    gated(
+        None,
+        SimpleNamespace(adapter_idx=0),
+        SimpleNamespace(address="31:35:45:31:63:06"),
+        "FAST",
+        False,
+        "desc",
+    )
+    assert calls == []
+
+
+def test_stage_returns_false_without_adapter() -> None:
+    # A remote (ESPHome proxy) scanner has no adapter_idx: nothing was ever
+    # preset-staged for it, so the real _stage_relaxed declines before it
+    # would import habluetooth - which the offline test env lacks anyway.
+    assert (
+        policy._stage_relaxed(  # noqa: SLF001
+            SimpleNamespace(adapter_idx=None),
+            SimpleNamespace(address="AA:BB:CC:DD:EE:FF"),
+        )
+        is False
+    )
 
 
 def test_install_is_fail_open_without_habluetooth() -> None:
