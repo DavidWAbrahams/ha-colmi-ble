@@ -103,9 +103,10 @@ CMD_HOST_INTRO = 0x04
 _HOST_INTRO_VERSION = (0x01, 0x00)
 _HOST_INTRO_NAME = b"HA"
 
-# How long a fresh link sits idle before the first command, matching what
-# these firmwares need after the notification descriptors are written.
-INIT_SETTLE_S = 2.0
+# How long to wait for the ring's host-introduction echo before assuming
+# it is ready to accept commands. Rings that do not echo (older firmware,
+# or the echo arrived during connect) proceed immediately on timeout.
+INIT_SETTLE_S = 0.5
 
 # How long the ring's own session timer is armed for on the R09-family timed
 # raw stream (0x69 type 13). A failsafe, not the session's intended life: the
@@ -603,6 +604,9 @@ class _RingConnection:
         # Set when bleak reports the link dropped, so stream sessions can end
         # instead of waiting out their own timeout.
         self.dead = asyncio.Event()
+        # Set when the ring echoes back our host-introduction frame (0x04),
+        # confirming it is ready to accept commands.
+        self._intro_echo = asyncio.Event()
         # Called with *every* notification on this link, whatever its command
         # byte. Used to account for what a stream session actually received, so
         # a stream on an unexpected command byte is not misread as silence.
@@ -760,20 +764,32 @@ class _RingConnection:
             self.linked_at = time.monotonic()
 
             # Some firmware ignores every command until the host introduces
-            # itself, and needs a moment after the subscription writes before
-            # it accepts anything. Mirror what the vendor apps do: settle, then
-            # a fire-and-forget host-introduction frame. Nothing waits for the
-            # reply the ring may send (the firmware acknowledges the greeting
-            # with a zeroed 0x04 frame, itself logged at debug); a dropped
-            # write just means the ring was already gone and the first real
-            # command will report it.
-            await asyncio.sleep(INIT_SETTLE_S)
+            # itself. The ring acknowledges the greeting with a zeroed 0x04
+            # frame. Instead of blindly sleeping, send the intro and wait up
+            # to 500ms for that echo; rings that do not echo (older firmware,
+            # or already settled) proceed immediately on timeout.
             intro = packet.make_packet(
                 CMD_HOST_INTRO,
                 bytearray([*_HOST_INTRO_VERSION, *_HOST_INTRO_NAME]),
             )
             try:
                 await self._send(intro)
+                # Wait for the ring's echo of our intro frame (the readiness
+                # signal). Bounded wait: if the ring does not echo within
+                # INIT_SETTLE_S, assume it is ready anyway (older firmware,
+                # or the echo arrived while we were connecting).
+                try:
+                    await asyncio.wait_for(self._intro_echo.wait(), timeout=INIT_SETTLE_S)
+                    LOGGER.debug(
+                        "Colmi ring %s acknowledged host introduction",
+                        self._address,
+                    )
+                except TimeoutError:
+                    LOGGER.debug(
+                        "Colmi ring %s did not echo intro within %ss; proceeding",
+                        self._address,
+                        INIT_SETTLE_S,
+                    )
             except ColmiRingApiClientError:
                 LOGGER.debug(
                     "Colmi ring %s did not take the host-introduction write",
@@ -1253,6 +1269,10 @@ class _RingConnection:
                         self.purpose,
                         packet.hex(" "),
                     )
+                    # The host-introduction echo confirms the ring is ready
+                    # to accept commands; wake the handshake gate.
+                    if cmd == CMD_HOST_INTRO:
+                        self._intro_echo.set()
                 else:
                     LOGGER.warning(
                         "Unexpected packet type %s (0x%02X) from ring during %s: %s",
