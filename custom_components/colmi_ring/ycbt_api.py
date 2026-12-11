@@ -827,7 +827,7 @@ class YcbtRingApiClient:
     # ------------------------------------------------------- public API
 
     async def async_get_data(
-        self, include_previous_day: bool = False
+        self, include_previous_day: bool = False, fast: bool = False
     ) -> dict[str, Any]:
         """
         Return the ring's latest readings, dict-identical to the Colmi API.
@@ -837,6 +837,11 @@ class YcbtRingApiClient:
         ``sport_bins``) come from whatever the history streams newly deliver
         this poll (watermark-deduped), which naturally spans days when the
         ring was out of range.
+
+        ``fast`` is accepted for signature compatibility with the Colmi
+        client's grouped poll but has no effect here: this family polls in a
+        single lightweight exchange already, so there are no history groups
+        for it to skip.
         """
         await self._async_load_hwm()
 

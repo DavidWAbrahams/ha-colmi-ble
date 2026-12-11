@@ -510,3 +510,35 @@ def test_async_patch_preferences_noop_without_data() -> None:
     coord.async_patch_preferences(hrv_monitoring=True)
 
     assert called is False
+
+
+# ---------------------------------------------------------------------------
+# 6. Client API signature parity (regression guard)
+# ---------------------------------------------------------------------------
+
+
+def test_both_clients_accept_fast_keyword() -> None:
+    """Both client families' ``async_get_data`` accept the same keywords.
+
+    The coordinator calls ``async_get_data(include_previous_day=...,
+    fast=...)`` on whichever client the entry uses, so a parameter added to
+    one family but not the other raises ``TypeError`` at poll time (the bug
+    behind "YcbtRingApiClient.async_get_data() got an unexpected keyword
+    argument 'fast'"). This guards the two signatures stay in step.
+    """
+    import inspect
+
+    from custom_components.colmi_ring.api import ColmiRingApiClient
+    from custom_components.colmi_ring.ycbt_api import YcbtRingApiClient
+
+    colmi_params = set(
+        inspect.signature(ColmiRingApiClient.async_get_data).parameters
+    )
+    ycbt_params = set(
+        inspect.signature(YcbtRingApiClient.async_get_data).parameters
+    )
+
+    # Every keyword the coordinator passes must exist on both clients.
+    for keyword in ("include_previous_day", "fast"):
+        assert keyword in colmi_params, f"Colmi client missing {keyword}"
+        assert keyword in ycbt_params, f"YCBT client missing {keyword}"
