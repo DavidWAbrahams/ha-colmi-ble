@@ -600,11 +600,11 @@ _REALTIME_STREAM_EXCLUDE_MODELS = frozenset({10, 11, 12})
 # (at the ~20 Hz rate that is the whole reason to prefer it over the 1 Hz 0xA1
 # path), while the R02 and R06 accept the ``69 0D`` start (the LED even lights,
 # since they parse the ``0x69`` real-time byte for heart rate/SpO2) but emit no
-# type-13 accelerometer data, so they stay on RAW. R10 sits in the R09 family
-# and is presumed to match. R11/R12 are excluded (see above). If a model turns
-# out never to stream, the session simply delivers no samples and the stream
-# loop turns the switch off once its retry budget runs out - a clean no-op,
-# never a latch - rather than leaving anything stuck.
+# type-13 accelerometer data, so they stay on RAW. R10/R11/R12 are excluded
+# (see above) despite sitting in the R09 number range. If a model turns out
+# never to stream, the session simply delivers no samples and the stream loop
+# turns the switch off once its retry budget runs out - a clean no-op, never a
+# latch - rather than leaving anything stuck.
 _REALTIME_STREAM_MIN_MODEL = 8
 
 
