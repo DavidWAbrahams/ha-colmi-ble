@@ -2993,11 +2993,10 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
 
-        # --- Group 3: history reads (the slow big-data channel) ---------------
-        # These are the commands that make a poll slow: stress (0x37), HRV
-        # history (0x39), temperature history (big-data 0x25), sleep history
-        # (big-data 0x27). Releasing the lock here lets a button press land
-        # between the quick queries above and the slow history reads below.
+        # --- Group 3a: stress + HRV history (16-byte commands) ----------------
+        # These are multi-packet but still on the fast 16-byte command channel.
+        # Releasing the lock after them lets a button press land before the
+        # slow big-data reads in group 3b.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # Stress is logged one value per 30-min slot of the ring's day,
             # so the log is re-read only when that slot changes and the
@@ -3019,6 +3018,11 @@ class ColmiRingApiClient:
                 conn, enabled=supports_hrv is not False
             )
 
+        # --- Group 3b: temperature + sleep history (big-data channel) ---------
+        # These are the slowest commands in the poll: fragmented across BLE
+        # notifications with CRC validation, up to 6s first-frame timeout each.
+        # Splitting them from group 3a halves the worst-case lock hold.
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # Skin temperature rides the big-data channel on the same 30-min
             # slot grid, so it is re-read at most once per slot; its newest
             # sample feeds the skin-temperature sensor. Rings whose capability
