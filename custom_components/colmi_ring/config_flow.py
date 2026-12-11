@@ -132,9 +132,12 @@ def _family_hint_from_discovery(info: BluetoothServiceInfo) -> str:
         or _ycbt_mfg_data_is_ring(info)
     ):
         return FAMILY_YCBT
-    # An "Rnn_" name (R02_3090, R06_3090) is the Colmi shape: Yucheng rings
-    # advertise R20/R99/R11M without the underscore. Rings that advertise
-    # nothing but flags and a name (some R06 firmwares) land here.
+    # An "Rnn_" name (R02_3090, R06_3090, R11C_FA01) is the Colmi shape:
+    # older Yucheng rings (R20/R99/R11M) advertise without the underscore,
+    # but newer models like R11C/R12 use the underscore too. The service UUID
+    # check above takes precedence, so this is only a fallback hint. Rings
+    # that advertise nothing but flags and a name (some R06 firmwares) land
+    # here.
     if _COLMI_NAME_RE.match(info.name or ""):
         return FAMILY_COLMI
     return ""

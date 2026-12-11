@@ -588,16 +588,23 @@ def supports_touch(model_name: object) -> bool:
 # touch above - the gate is the advertisement name's model prefix.
 _MODEL_NUMBER_RE = re.compile(r"^R(\d{1,3})", re.IGNORECASE)
 
+# Model numbers that do NOT support the 0x69 timed raw stream, despite having
+# a model number >= _REALTIME_STREAM_MIN_MODEL. Field test (2026-12-10) showed
+# R11/R12 rings send only 1 packet in 14 seconds (essentially no streaming),
+# suggesting they use a different protocol or don't support this stream at all.
+# These rings fall back to the older 0xA1 RAW mode instead.
+_REALTIME_STREAM_EXCLUDE_MODELS = frozenset({11, 12})
+
 # Model number from which the timed raw stream is offered, chosen by field
 # test (2026-11-30) rather than the R09-only original: the R08 streams it too
 # (at the ~20 Hz rate that is the whole reason to prefer it over the 1 Hz 0xA1
 # path), while the R02 and R06 accept the ``69 0D`` start (the LED even lights,
 # since they parse the ``0x69`` real-time byte for heart rate/SpO2) but emit no
-# type-13 accelerometer data, so they stay on RAW. R10/R12 sit in the R09
-# family and are presumed to match. If one of them turns out never to stream,
-# the session simply delivers no samples and the stream loop turns the switch
-# off once its retry budget runs out - a clean no-op, never a latch - rather
-# than leaving anything stuck.
+# type-13 accelerometer data, so they stay on RAW. R10 sits in the R09 family
+# and is presumed to match. R11/R12 are excluded (see above). If a model turns
+# out never to stream, the session simply delivers no samples and the stream
+# loop turns the switch off once its retry budget runs out - a clean no-op,
+# never a latch - rather than leaving anything stuck.
 _REALTIME_STREAM_MIN_MODEL = 8
 
 
@@ -610,10 +617,19 @@ def supports_realtime_motion_stream(model_name: object) -> bool:
     Anything that does not carry a model-shaped name - ``None``, garbage, a
     ring that advertises no name at all - gets the old RAW path, the one the
     older models this integration has been measured on use.
+
+    Models in :data:`_REALTIME_STREAM_EXCLUDE_MODELS` are excluded even if
+    their model number is >= :data:`_REALTIME_STREAM_MIN_MODEL`, because
+    field testing showed they do not actually stream on the 0x69 protocol.
     """
     name = model_name if isinstance(model_name, str) else ""
     match = _MODEL_NUMBER_RE.match(name)
-    return match is not None and int(match.group(1)) >= _REALTIME_STREAM_MIN_MODEL
+    if match is None:
+        return False
+    model_num = int(match.group(1))
+    if model_num in _REALTIME_STREAM_EXCLUDE_MODELS:
+        return False
+    return model_num >= _REALTIME_STREAM_MIN_MODEL
 
 
 # Minutes the touch listener holds the ring's link before switching itself off.
