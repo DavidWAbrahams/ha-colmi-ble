@@ -475,7 +475,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         """
         if self.data is None:
             return
-        self.async_set_data({**self.data, **kwargs})
+        self.async_set_updated_data({**self.data, **kwargs})
 
     @property
     def _is_ycbt(self) -> bool:
