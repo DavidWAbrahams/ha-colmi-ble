@@ -2805,6 +2805,25 @@ class ColmiRingApiClient:
         # Stage sensor stays hidden rather than probing a channel it cannot
         # answer. Deduced from the reply, never from a model-name string.
         supports_sleep: bool | None = None
+        # Variables set inside the poll groups below; initialized here so a
+        # failed or skipped group leaves a sane default rather than a NameError.
+        battery_level: int | None = None
+        battery_charging: bool | None = None
+        steps_total: int | None = None
+        distance_total: int | None = None
+        calories_total: int | None = None
+        stress_value: int | None = None
+        stress_timestamp: datetime | None = None
+        hrv_value: int | None = None
+        hrv_timestamp: datetime | None = None
+        temperature_value: float | None = None
+        temperature_timestamp: datetime | None = None
+        sleep_stage: str | None = None
+        sleep_stage_timestamp: datetime | None = None
+        prev_day: str | None = None
+        # --- Group 1: quick queries + clock sync + capability bitmap ---------
+        # Set-time must come before any log read (the ring indexes logs by its
+        # own clock). The capability reply gates which subsequent groups run.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             try:
                 settings = await conn.get_hr_log_settings()
@@ -2814,8 +2833,6 @@ class ColmiRingApiClient:
                     self._ring_address,
                 )
 
-            battery_level: int | None = None
-            battery_charging: bool | None = None
             try:
                 battery_info = await conn.get_battery()
                 battery_level = battery_info.battery_level
@@ -2826,7 +2843,6 @@ class ColmiRingApiClient:
                     self._ring_address,
                 )
 
-            steps_total = distance_total = calories_total = None
             try:
                 # The ring logs sport detail in 15-min bins keyed to its own
                 # clock, which we just synced to UTC above, so ask for offset 0
@@ -2890,7 +2906,11 @@ class ColmiRingApiClient:
                 caps.get("mNewSleepProtocol"), bool
             ):
                 supports_sleep = caps["mNewSleepProtocol"]
-            await asyncio.sleep(0.5)
+
+        # --- Group 2: heart-rate log + monitoring preferences ----------------
+        # Releases the lock after group 1 so a button press can interleave.
+        await asyncio.sleep(0.5)
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # A ring that does not answer the HR log must not fail the whole
             # poll: every query above tolerates silence, and a firmware that
             # stays quiet on 0x15 only costs the heart-rate sensor until it
@@ -2973,6 +2993,12 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
 
+        # --- Group 3: history reads (the slow big-data channel) ---------------
+        # These are the commands that make a poll slow: stress (0x37), HRV
+        # history (0x39), temperature history (big-data 0x25), sleep history
+        # (big-data 0x27). Releasing the lock here lets a button press land
+        # between the quick queries above and the slow history reads below.
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # Stress is logged one value per 30-min slot of the ring's day,
             # so the log is re-read only when that slot changes and the
             # cached newest sample is reported in between. This stays after
@@ -3020,10 +3046,12 @@ class ColmiRingApiClient:
                 sport_bins=sport_bins,
             )
 
-            # Yesterday's ring logs extend the backfill time series only;
-            # every live sensor value above stays strictly today-based.
-            # ``prev_day`` reports which earlier day was answered this poll so
-            # the backfill manager can stop asking for it (see async_sync).
+        # --- Group 4: previous-day backfill extension -------------------------
+        # Yesterday's ring logs extend the backfill time series only;
+        # every live sensor value above stays strictly today-based.
+        # ``prev_day`` reports which earlier day was answered this poll so
+        # the backfill manager can stop asking for it (see async_sync).
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             series, prev_day = await self._async_extend_previous_day(
                 conn,
                 include_previous_day,
