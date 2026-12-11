@@ -450,7 +450,10 @@ class ColmiRingHrMonitoringSwitch(ColmiRingEntity, SwitchEntity):
             "on" if enabled else "off",
             result,
         )
-        await self.coordinator.async_request_refresh()
+        # The settings write already read back the ring's confirmed state;
+        # patch it into the cached data directly instead of running a full
+        # poll (which would re-read everything and block the UI for 10-20s).
+        self.coordinator.async_patch_preferences(hr_settings=result)
 
     async def async_turn_on(self, **_kwargs: object) -> None:
         """Tell the ring to start recording heart rate."""
@@ -533,7 +536,7 @@ class ColmiRingHrvMonitoringSwitch(ColmiRingEntity, SwitchEntity):
             "on" if enabled else "off",
             result,
         )
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_patch_preferences(hrv_monitoring=result)
 
     async def async_turn_on(self, **_kwargs: object) -> None:
         """Tell the ring to start recording HRV all day."""
@@ -615,7 +618,7 @@ class ColmiRingTemperatureMonitoringSwitch(ColmiRingEntity, SwitchEntity):
             "on" if enabled else "off",
             result,
         )
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_patch_preferences(temperature_monitoring=result)
 
     async def async_turn_on(self, **_kwargs: object) -> None:
         """Tell the ring to start recording skin temperature all day."""
@@ -696,7 +699,7 @@ class ColmiRingSpo2MonitoringSwitch(ColmiRingEntity, SwitchEntity):
             "on" if enabled else "off",
             result,
         )
-        await self.coordinator.async_request_refresh()
+        self.coordinator.async_patch_preferences(spo2_monitoring=result)
 
     async def async_turn_on(self, **_kwargs: object) -> None:
         """Tell the ring to start recording blood oxygen all day."""

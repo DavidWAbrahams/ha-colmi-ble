@@ -462,6 +462,21 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
                 # One bad listener must not strand the rest.
                 LOGGER.exception("Colmi ring busy-state listener failed")
 
+    @callback
+    def async_patch_preferences(self, **kwargs: Any) -> None:
+        """
+        Merge confirmed preference values into the cached poll data.
+
+        Called by the monitoring switches after a settings write whose
+        readback already confirmed the new state, so the switch entities
+        update immediately without waiting for a full poll. Only the keys
+        passed as arguments are overwritten; everything else in the cached
+        data is preserved.
+        """
+        if self.data is None:
+            return
+        self.async_set_data({**self.data, **kwargs})
+
     @property
     def _is_ycbt(self) -> bool:
         """True when this entry's ring speaks the Yucheng YCBT protocol."""
