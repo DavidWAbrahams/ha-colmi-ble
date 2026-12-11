@@ -2175,6 +2175,10 @@ class SharedLink:
         # conn.purpose gets overwritten by each new caller; this records the
         # *lock holder* so "busy with X" names the actual blocker.
         self._tx_holder: str = ""
+        # Set when a user-priority transaction (button press, settings write)
+        # is waiting for the lock. The poll checks this between groups and
+        # yields (skips remaining groups) so the user transaction lands fast.
+        self._user_waiting = False
         self._users = 0
         self._exclusive = False
         self._idle_handle: asyncio.TimerHandle | None = None
@@ -2245,6 +2249,12 @@ class SharedLink:
             self._maybe_idle()
             raise
         have_tx = False
+        # User-priority transactions (button presses, settings writes) set
+        # this flag so the poll yields between groups instead of running all
+        # five back-to-back and making the user wait 10-20s.
+        is_user = purpose in ("blink", "reboot", "settings", "spo2", "live-hr", "hrv", "battery", "set-time", "probe")
+        if is_user:
+            self._user_waiting = True
         try:
             deadline = time.monotonic() + wait_s
             while True:
@@ -2274,6 +2284,8 @@ class SharedLink:
             conn.begin_transaction()
             yield conn
         finally:
+            if is_user:
+                self._user_waiting = False
             self._users -= 1
             if have_tx:
                 conn.end_transaction()
@@ -2909,6 +2921,8 @@ class ColmiRingApiClient:
 
         # --- Group 2: heart-rate log + monitoring preferences ----------------
         # Releases the lock after group 1 so a button press can interleave.
+        # The sleep also gives the event loop a chance to run any waiting
+        # user transaction's lock acquisition before we re-acquire.
         await asyncio.sleep(0.5)
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # A ring that does not answer the HR log must not fail the whole
@@ -2993,6 +3007,10 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
 
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before we re-acquire it for group 3a.
+        await asyncio.sleep(0)
+
         # --- Group 3a: stress + HRV history (16-byte commands) ----------------
         # These are multi-packet but still on the fast 16-byte command channel.
         # Releasing the lock after them lets a button press land before the
@@ -3017,6 +3035,10 @@ class ColmiRingApiClient:
             hrv_value, hrv_timestamp, hrv_entries = await self._async_hrv_reading(
                 conn, enabled=supports_hrv is not False
             )
+
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before we re-acquire it for the slow big-data reads.
+        await asyncio.sleep(0)
 
         # --- Group 3b: temperature + sleep history (big-data channel) ---------
         # These are the slowest commands in the poll: fragmented across BLE
@@ -3049,6 +3071,10 @@ class ColmiRingApiClient:
                 off_wrist=bool(battery_charging) or bool(hr_zero_reading),
                 sport_bins=sport_bins,
             )
+
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before we re-acquire it for the backfill extension.
+        await asyncio.sleep(0)
 
         # --- Group 4: previous-day backfill extension -------------------------
         # Yesterday's ring logs extend the backfill time series only;
