@@ -2210,12 +2210,15 @@ class SharedLink:
 
     def _busy(self, purpose: str, holder: str) -> ColmiRingApiClientBusyError:
         # Name the actual lock holder when we know it, so the error tells the
-        # user what to wait for (e.g. "busy with a poll") instead of the vague
-        # "another transaction".
+        # user what blocked them (e.g. "blink transaction was blocked by a
+        # pending poll transaction") instead of the vague "another transaction".
         if self._tx_holder and holder == "another transaction":
-            holder = f"a {self._tx_holder}"
+            return ColmiRingApiClientBusyError(
+                f"Ring {self._address} {purpose} transaction was blocked by a"
+                f" pending {self._tx_holder} transaction"
+            )
         return ColmiRingApiClientBusyError(
-            f"Ring {self._address} is busy with {holder} (this one is a {purpose})"
+            f"Ring {self._address} {purpose} transaction was blocked by {holder}"
         )
 
     @asynccontextmanager
