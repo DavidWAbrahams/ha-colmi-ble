@@ -590,10 +590,10 @@ _MODEL_NUMBER_RE = re.compile(r"^R(\d{1,3})", re.IGNORECASE)
 
 # Model numbers that do NOT support the 0x69 timed raw stream, despite having
 # a model number >= _REALTIME_STREAM_MIN_MODEL. Field test (2026-12-10) showed
-# R11/R12 rings send only 1 packet in 14 seconds (essentially no streaming),
+# R10/R11/R12 rings send only 1 packet in ~15 seconds (essentially no streaming),
 # suggesting they use a different protocol or don't support this stream at all.
 # These rings fall back to the older 0xA1 RAW mode instead.
-_REALTIME_STREAM_EXCLUDE_MODELS = frozenset({11, 12})
+_REALTIME_STREAM_EXCLUDE_MODELS = frozenset({10, 11, 12})
 
 # Model number from which the timed raw stream is offered, chosen by field
 # test (2026-11-30) rather than the R09-only original: the R08 streams it too

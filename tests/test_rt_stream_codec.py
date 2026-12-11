@@ -140,7 +140,7 @@ def test_rejects_other_packets() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["R08_5703", "R8_5703", "R09_5703", "R10_ABCD"]
+    "name", ["R08_5703", "R8_5703", "R09_5703"]
 )
 def test_gate_on(name: str) -> None:
     assert supports_realtime_motion_stream(name)
@@ -153,6 +153,7 @@ def test_gate_on(name: str) -> None:
         "R3_ABCD",
         "R6_ABCD",
         "R07",
+        "R10_ABCD",
         "R11_ABCD",
         "R12_ABCD",
         "",
