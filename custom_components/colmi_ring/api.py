@@ -1605,6 +1605,15 @@ class _RingConnection:
         already dropped, where the write would raise. ``realtime`` must
         match what :meth:`start_motion_stream` started: the two generations
         answer different stop frames, and neither reacts to the other's.
+
+        On the RAW path (``realtime=False``) the stop frame alone is not
+        enough on newer firmware (R10/R11/R12): the ``A1 02`` request is
+        ignored and the sensor session - and its LEDs - latch on. The
+        ``69 06 04`` frame (type 6, action stop) is the session-kill that
+        the official app's teardown uses for the timed raw stream (verified
+        on an R09, ring0 protocol research 2026-11-11), so it is sent after
+        the RAW stop as well: a ring that honours either frame stops, and
+        a ring that honours neither is no worse off than before.
         """
         stop = (
             motion.get_realtime_stream_stop_packet()
@@ -1613,6 +1622,12 @@ class _RingConnection:
         )
         try:
             await self._send(stop)
+            if not realtime:
+                # Belt-and-braces: the RAW stop alone latches on firmware
+                # that ignores it; the type-6 session-kill shuts whatever
+                # sensor session the RAW start opened, if it shares the
+                # real-time session state machine.
+                await self._send(motion.get_realtime_stream_stop_packet())
         except ColmiRingApiClientError:
             LOGGER.debug(
                 "Could not tell ring %s to stop streaming (already gone?)",
