@@ -627,6 +627,13 @@ class _RingConnection:
         # Monotonic timestamp of the most recent motion packet (see
         # ``add_motion_timestamp``); used by the stream watchdog.
         self.last_motion: float | None = None
+        # Notification-activity tracking for timeout diagnostics: when a poll
+        # command times out, these say whether the ring sent *anything* on the
+        # link meanwhile (a live-but-unanswered ring vs a silent/dead one).
+        # Counted in ``_handle_tx`` for every 16-byte frame, whatever its byte.
+        self._rx_count = 0
+        self._last_rx_at: float | None = None
+        self._last_rx_hex = ""
 
     # Rings advertise roughly once per second, so HA's scanner normally
     # re-lists the device within a couple of poll attempts.
@@ -1222,6 +1229,12 @@ class _RingConnection:
                 )
             return
         cmd = packet[0]
+        # Record the frame for timeout diagnostics: a poll command that times
+        # out can then say whether the ring was silent or answering on other
+        # command bytes meanwhile.
+        self._rx_count += 1
+        self._last_rx_at = time.monotonic()
+        self._last_rx_hex = packet.hex(" ")
         if self.observer is not None:
             # Counted before dispatch so the tally covers bytes no listener on
             # this session was registered for.
@@ -1319,12 +1332,46 @@ class _RingConnection:
         sitting out the full :data:`REPLY_TIMEOUT` for a ring that is already
         gone would make every retry slower than it needs to be.
         """
+        # Snapshot the RX state before sending so a timeout can report what
+        # (if anything) arrived during the wait: a ring that sent nothing is
+        # silent/dead, one that sent other frames is answering but not this
+        # command. The link age and dead flag round out the picture.
+        rx_before = self._rx_count
         await self._send(packet)
         reply = asyncio.ensure_future(self._queues[cmd].get())
         dropped = asyncio.ensure_future(self.dead.wait())
         try:
             done, _ = await asyncio.wait({reply, dropped}, timeout=REPLY_TIMEOUT)
             if not done:
+                arrived = self._rx_count - rx_before
+                age = (
+                    "unknown"
+                    if self.linked_at is None
+                    else f"{time.monotonic() - self.linked_at:.1f}s"
+                )
+                last_rx = (
+                    "none since link-up"
+                    if self._last_rx_at is None
+                    else f"{self._last_rx_hex} "
+                    f"({time.monotonic() - self._last_rx_at:.1f}s ago)"
+                )
+                LOGGER.warning(
+                    "Colmi ring %s did not answer command 0x%02X within"
+                    " %.0fs (purpose=%s, link age=%s, dead=%s, frames"
+                    " arrived during wait=%d, total frames=%d, last frame=%s)."
+                    " A ring that answers nothing is usually asleep or has its"
+                    " command channel stuck; one that answers other commands"
+                    " but not this one points at a protocol mismatch.",
+                    self._address,
+                    cmd,
+                    REPLY_TIMEOUT,
+                    self.purpose,
+                    age,
+                    self.dead.is_set(),
+                    arrived,
+                    self._rx_count,
+                    last_rx,
+                )
                 raise ColmiRingApiClientCommunicationError(
                     f"Timed out waiting for command {cmd} from ring {self._address}"
                 )
