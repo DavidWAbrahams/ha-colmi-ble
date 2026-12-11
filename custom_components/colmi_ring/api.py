@@ -2849,9 +2849,15 @@ class ColmiRingApiClient:
         sleep_stage: str | None = None
         sleep_stage_timestamp: datetime | None = None
         prev_day: str | None = None
+        # Per-group latency, logged at DEBUG when the poll finishes: one line
+        # per group plus the total, so a slow poll is diagnosable from the log
+        # alone (which group ate the time). Keyed by group name.
+        timings: dict[str, float] = {}
+        _poll_start = time.monotonic()
         # --- Group 1: quick queries + clock sync + capability bitmap ---------
         # Set-time must come before any log read (the ring indexes logs by its
         # own clock). The capability reply gates which subsequent groups run.
+        _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             try:
                 settings = await conn.get_hr_log_settings()
@@ -2934,12 +2940,14 @@ class ColmiRingApiClient:
                 caps.get("mNewSleepProtocol"), bool
             ):
                 supports_sleep = caps["mNewSleepProtocol"]
+        timings["group1_quick+clock"] = time.monotonic() - _group_start
 
         # --- Group 2: heart-rate log + monitoring preferences ----------------
         # Releases the lock after group 1 so a button press can interleave.
         # The sleep also gives the event loop a chance to run any waiting
         # user transaction's lock acquisition before we re-acquire.
         await asyncio.sleep(0.5)
+        _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # A ring that does not answer the HR log must not fail the whole
             # poll: every query above tolerates silence, and a firmware that
@@ -3023,14 +3031,18 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
 
+        timings["group2_hrlog+prefs"] = time.monotonic() - _group_start
+
         # A fast poll (doorbell-triggered) stops here: the quick queries and
         # the heart-rate log are the only things a fresh-sample announcement
         # needs. The slow history groups run on the next scheduled poll.
         if fast:
             LOGGER.debug(
-                "Colmi ring %s fast poll complete (doorbell); skipping"
-                " history groups",
+                "Colmi ring %s fast poll complete (doorbell) in %.2fs"
+                " (%s); skipping history groups",
                 self._ring_address,
+                time.monotonic() - _poll_start,
+                ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
             )
             return {
                 "heart_rate": heart_rate,
@@ -3072,6 +3084,7 @@ class ColmiRingApiClient:
         # These are multi-packet but still on the fast 16-byte command channel.
         # Releasing the lock after them lets a button press land before the
         # slow big-data reads in group 3b.
+        _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # Stress is logged one value per 30-min slot of the ring's day,
             # so the log is re-read only when that slot changes and the
@@ -3093,6 +3106,8 @@ class ColmiRingApiClient:
                 conn, enabled=supports_hrv is not False
             )
 
+        timings["group3a_stress+hrv"] = time.monotonic() - _group_start
+
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the slow big-data reads.
         await asyncio.sleep(0)
@@ -3101,6 +3116,7 @@ class ColmiRingApiClient:
         # These are the slowest commands in the poll: fragmented across BLE
         # notifications with CRC validation, up to 6s first-frame timeout each.
         # Splitting them from group 3a halves the worst-case lock hold.
+        _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             # Skin temperature rides the big-data channel on the same 30-min
             # slot grid, so it is re-read at most once per slot; its newest
@@ -3129,6 +3145,8 @@ class ColmiRingApiClient:
                 sport_bins=sport_bins,
             )
 
+        timings["group3b_temp+sleep"] = time.monotonic() - _group_start
+
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the backfill extension.
         await asyncio.sleep(0)
@@ -3138,6 +3156,7 @@ class ColmiRingApiClient:
         # every live sensor value above stays strictly today-based.
         # ``prev_day`` reports which earlier day was answered this poll so
         # the backfill manager can stop asking for it (see async_sync).
+        _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             series, prev_day = await self._async_extend_previous_day(
                 conn,
@@ -3150,6 +3169,14 @@ class ColmiRingApiClient:
                 series.sport_bins,
                 series.hrv,
             )
+        timings["group4_prevday"] = time.monotonic() - _group_start
+
+        LOGGER.debug(
+            "Colmi ring %s full poll complete in %.2fs (%s)",
+            self._ring_address,
+            time.monotonic() - _poll_start,
+            ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
+        )
 
         return {
             "heart_rate": heart_rate,
