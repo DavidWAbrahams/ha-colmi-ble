@@ -302,6 +302,10 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
     client._sleep_slot = None
 
     class _FakeLink:
+        # Counter the poll's final DEBUG line reports; mirror SharedLink.
+        def lock_wait_stats(self):  # noqa: ANN202
+            return 0, 0.0, 0.0
+
         def acquire(self, purpose, wait_s):  # noqa: ANN001, ARG002
             class _Ctx:
                 async def __aenter__(self_inner):

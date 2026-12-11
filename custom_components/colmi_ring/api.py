@@ -2255,11 +2255,23 @@ class SharedLink:
         self._users = 0
         self._exclusive = False
         self._idle_handle: asyncio.TimerHandle | None = None
+        # Cumulative seconds spent waiting for the tx lock inside acquire()
+        # across this link's life. The poll's per-group timings include this
+        # wait, so without it a group showing "20s" cannot be told apart
+        # from "commands timing out" vs "waiting for a doorbell poll or
+        # button transaction to finish".
+        self._lock_wait_total_s = 0.0
+        self._lock_waits = 0
+        self._lock_wait_max_s = 0.0
 
     @property
     def exclusive(self) -> bool:
         """True while an exclusive lease (the RAW stream) owns the link."""
         return self._exclusive
+
+    def lock_wait_stats(self) -> tuple[int, float, float]:
+        """(count, total, longest) seconds spent waiting for the tx lock."""
+        return self._lock_waits, self._lock_wait_total_s, self._lock_wait_max_s
 
     async def _ensure_connected(self, purpose: str) -> _RingConnection:
         """Return a live connection, opening one if needed; never two at once."""
@@ -2328,7 +2340,13 @@ class SharedLink:
         is_user = purpose in ("blink", "reboot", "settings", "spo2", "live-hr", "hrv", "battery", "set-time", "probe")
         if is_user:
             self._user_waiting = True
+        _wait_start = time.monotonic()
         try:
+            _connect_waited = time.monotonic() - _wait_start
+            if _connect_waited > 0.05:
+                self._lock_wait_total_s += _connect_waited
+                self._lock_waits += 1
+                self._lock_wait_max_s = max(self._lock_wait_max_s, _connect_waited)
             deadline = time.monotonic() + wait_s
             while True:
                 if conn.dead.is_set():
@@ -2357,6 +2375,18 @@ class SharedLink:
             conn.begin_transaction()
             yield conn
         finally:
+            # Count only the lock-acquisition part (not the yielded body):
+            # re-snapshot, zero out, and let the finally below record it, so
+            # a slow transaction body is never charged as lock wait.
+            _held = time.monotonic()
+            _charged, _wait_start = _held - _wait_start, _held
+            if _charged > 0.05:
+                # Only count meaningful waits; zero-contention acquires
+                # would just inflate the counters.
+                self._lock_wait_total_s += _charged
+                self._lock_waits += 1
+                self._lock_wait_max_s = max(self._lock_wait_max_s, _charged)
+            _wait_start = _held
             if is_user:
                 self._user_waiting = False
             self._users -= 1
@@ -3014,6 +3044,14 @@ class ColmiRingApiClient:
             ):
                 supports_sleep = caps["mNewSleepProtocol"]
         timings["group1_quick+clock"] = time.monotonic() - _group_start
+        # Per-group timing: log as it completes, not only at poll end. If a
+        # poll is interrupted mid-way (link drop, restart) the slow group is
+        # still identifiable from the log.
+        LOGGER.debug(
+            "Colmi ring %s poll group1_quick+clock took %.2fs",
+            self._ring_address,
+            timings["group1_quick+clock"],
+        )
 
         # --- Group 2: heart-rate log + monitoring preferences ----------------
         # Releases the lock after group 1 so a button press can interleave.
@@ -3105,6 +3143,11 @@ class ColmiRingApiClient:
                     )
 
         timings["group2_hrlog+prefs"] = time.monotonic() - _group_start
+        LOGGER.debug(
+            "Colmi ring %s poll group2_hrlog+prefs took %.2fs",
+            self._ring_address,
+            timings["group2_hrlog+prefs"],
+        )
 
         # A fast poll (doorbell-triggered) stops here: the quick queries and
         # the heart-rate log are the only things a fresh-sample announcement
@@ -3180,6 +3223,11 @@ class ColmiRingApiClient:
             )
 
         timings["group3a_stress+hrv"] = time.monotonic() - _group_start
+        LOGGER.debug(
+            "Colmi ring %s poll group3a_stress+hrv took %.2fs",
+            self._ring_address,
+            timings["group3a_stress+hrv"],
+        )
 
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the slow big-data reads.
@@ -3219,6 +3267,11 @@ class ColmiRingApiClient:
             )
 
         timings["group3b_temp+sleep"] = time.monotonic() - _group_start
+        LOGGER.debug(
+            "Colmi ring %s poll group3b_temp+sleep took %.2fs",
+            self._ring_address,
+            timings["group3b_temp+sleep"],
+        )
 
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the backfill extension.
@@ -3243,12 +3296,22 @@ class ColmiRingApiClient:
                 series.hrv,
             )
         timings["group4_prevday"] = time.monotonic() - _group_start
-
         LOGGER.debug(
-            "Colmi ring %s full poll complete in %.2fs (%s)",
+            "Colmi ring %s poll group4_prevday took %.2fs",
+            self._ring_address,
+            timings["group4_prevday"],
+        )
+
+        _waits_n, _waits_total, _waits_max = self._link.lock_wait_stats()
+        LOGGER.debug(
+            "Colmi ring %s full poll complete in %.2fs (%s; link lock waits:"
+            " %d totaling %.2fs, longest %.2fs)",
             self._ring_address,
             time.monotonic() - _poll_start,
             ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
+            _waits_n,
+            _waits_total,
+            _waits_max,
         )
 
         return {
