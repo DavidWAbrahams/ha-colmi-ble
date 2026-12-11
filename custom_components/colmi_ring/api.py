@@ -1521,6 +1521,7 @@ class _RingConnection:
 
     async def _collect_bigdata(self, want_type: int) -> list[tuple[int, bytes]]:
         """Wait for the first reply frame, then a short drain of the rest."""
+        rx_before = self._rx_count
         first = asyncio.ensure_future(self._bigdata_event.wait())
         dropped = asyncio.ensure_future(self.dead.wait())
         got_first = False
@@ -1535,6 +1536,31 @@ class _RingConnection:
                 )
             got_first = first in done
             if not got_first:
+                # Same diagnostic treatment as the _command timeout: a silent
+                # first frame waits are how the temperature/sleep poll group
+                # burns its whole 6+1s budget, so make it visible. An empty
+                # answer here is legitimate (unsupported metric, monitoring
+                # off), so this stays a warning-level hint, not an error.
+                arrived = self._rx_count - rx_before
+                last_rx = (
+                    "none since link-up"
+                    if self._last_rx_at is None
+                    else f"{self._last_rx_hex} "
+                    f"({time.monotonic() - self._last_rx_at:.1f}s ago)"
+                )
+                LOGGER.warning(
+                    "Colmi ring %s sent no big-data reply to request"
+                    " 0x%02X within %.0fs (frames arrived during wait=%d,"
+                    " total frames=%d, last frame=%s). Either the ring does"
+                    " not support this channel, the metric is disabled,"
+                    " or the ring is asleep.",
+                    self._address,
+                    want_type,
+                    BIGDATA_FIRST_FRAME_S,
+                    arrived,
+                    self._rx_count,
+                    last_rx,
+                )
                 # No frame at all: an unsupported metric, or monitoring off.
                 return []
             # Let the tail of the burst arrive. Frames come back-to-back, so a
