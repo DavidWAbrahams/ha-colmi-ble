@@ -2367,34 +2367,43 @@ class SharedLink:
         the modest budget keeps a stuck transaction visible rather than
         silently blocking the session's teardown.
         """
-        deadline = time.monotonic() + wait_s
-        while True:
-            conn = self._conn
-            if conn is None or conn.dead.is_set():
-                raise ColmiRingApiClientCommunicationError(
-                    f"Link to Colmi ring {self._address} is gone"
-                    f" (this one is a {purpose})"
-                )
-            if not self._exclusive and not self._tx_lock.locked():
-                await self._tx_lock.acquire()
-                self._tx_holder = purpose
-                break
-            if time.monotonic() >= deadline:
-                holder = (
-                    "an exclusive session" if self._exclusive else "another transaction"
-                )
-                raise self._busy(purpose, holder)
-            await asyncio.sleep(self._LOCK_POLL_S)
-        if self._exclusive:
-            self._tx_holder = ""
-            self._tx_lock.release()
-            raise self._busy(purpose, "an exclusive session")
-        conn.purpose = purpose
+        # A gate write is a user-triggered action (wave/touch arm/disarm):
+        # flag it as waiting so an in-flight poll yields at its next group
+        # boundary instead of running all five back-to-back.
+        self._user_waiting = True
         try:
-            yield conn
+            deadline = time.monotonic() + wait_s
+            while True:
+                conn = self._conn
+                if conn is None or conn.dead.is_set():
+                    raise ColmiRingApiClientCommunicationError(
+                        f"Link to Colmi ring {self._address} is gone"
+                        f" (this one is a {purpose})"
+                    )
+                if not self._exclusive and not self._tx_lock.locked():
+                    await self._tx_lock.acquire()
+                    self._tx_holder = purpose
+                    break
+                if time.monotonic() >= deadline:
+                    holder = (
+                        "an exclusive session"
+                        if self._exclusive
+                        else "another transaction"
+                    )
+                    raise self._busy(purpose, holder)
+                await asyncio.sleep(self._LOCK_POLL_S)
+            if self._exclusive:
+                self._tx_holder = ""
+                self._tx_lock.release()
+                raise self._busy(purpose, "an exclusive session")
+            conn.purpose = purpose
+            try:
+                yield conn
+            finally:
+                self._tx_holder = ""
+                self._tx_lock.release()
         finally:
-            self._tx_holder = ""
-            self._tx_lock.release()
+            self._user_waiting = False
 
     def _cancel_idle(self) -> None:
         if self._idle_handle is not None:
@@ -2762,6 +2771,7 @@ class ColmiRingApiClient:
         # per-query try/excepts, each guarding one independent feature
         self,
         include_previous_day: bool = False,
+        fast: bool = False,
     ) -> dict[str, Any]:
         """
         Return the latest heart rate plus the ring's HR logging settings.
@@ -2773,6 +2783,12 @@ class ColmiRingApiClient:
         ``include_previous_day`` extends only the backfill time series
         (``hr_entries``/``sport_bins``) with yesterday's UTC-day ring log;
         the live sensor values stay strictly today-based.
+
+        ``fast`` skips the slow history groups (stress/HRV/temperature/
+        sleep big-data reads and the previous-day extension), keeping only
+        the quick queries and the heart-rate log. Used by doorbell-triggered
+        polls that only need to catch up on a fresh live sample; the full
+        histories refresh on the next scheduled poll.
         """
         heart_rate: int | None = None
         heart_rate_timestamp: datetime | None = None
@@ -3006,6 +3022,47 @@ class ColmiRingApiClient:
                         "Colmi ring %s did not answer blood-oxygen preference query",
                         self._ring_address,
                     )
+
+        # A fast poll (doorbell-triggered) stops here: the quick queries and
+        # the heart-rate log are the only things a fresh-sample announcement
+        # needs. The slow history groups run on the next scheduled poll.
+        if fast:
+            LOGGER.debug(
+                "Colmi ring %s fast poll complete (doorbell); skipping"
+                " history groups",
+                self._ring_address,
+            )
+            return {
+                "heart_rate": heart_rate,
+                "heart_rate_timestamp": heart_rate_timestamp,
+                "hr_zero_reading": hr_zero_reading,
+                "hr_settings": settings,
+                "supports_hrv": supports_hrv,
+                "battery_level": battery_level,
+                "battery_charging": battery_charging,
+                "steps": steps_total,
+                "distance": distance_total,
+                "calories": calories_total,
+                "stress": None,
+                "stress_timestamp": None,
+                "hrv": None,
+                "hrv_timestamp": None,
+                "hrv_monitoring": hrv_monitoring,
+                "supports_stress": supports_stress,
+                "supports_temperature": supports_temperature,
+                "skin_temperature": None,
+                "skin_temperature_timestamp": None,
+                "temperature_monitoring": temperature_monitoring,
+                "supports_blood_oxygen": supports_blood_oxygen,
+                "spo2_monitoring": spo2_monitoring,
+                "supports_sleep": supports_sleep,
+                "sleep_stage": None,
+                "sleep_stage_timestamp": None,
+                "hrv_entries": [],
+                "hr_entries": hr_entries,
+                "sport_bins": sport_bins,
+                "prev_day": None,
+            }
 
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for group 3a.

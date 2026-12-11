@@ -153,6 +153,10 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # burst of new-data announcements causes at most one extra poll (see
         # async_note_new_data).
         self._notice_poll_at: float | None = None
+        # Set by a doorbell announcement so the next poll skips the slow
+        # history groups (a fresh-sample notice only needs the live log);
+        # consumed and cleared by _async_try_poll.
+        self._pending_fast_poll = False
 
     # Throttle for the seen signal: the timestamp is floored to whole
     # seconds, so every advertisement/notification within the same second is
@@ -429,6 +433,11 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             return
         self._notice_poll_at = now
+        # Mark this refresh as a fast (doorbell) poll so _async_try_poll
+        # skips the slow history groups: a fresh-sample announcement only
+        # needs the live log read, not the day histories. Consumed (and
+        # cleared) by the next poll cycle.
+        self._pending_fast_poll = True
         # Called from bleak's notification callback, i.e. synchronously: hand
         # the refresh to the loop rather than merely creating the coroutine.
         # HA's debouncer inside async_request_refresh batches concurrent
@@ -566,6 +575,11 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         for a whole poll interval, so anything recoverable in a few seconds
         is worth retrying now instead of at the next scheduled refresh.
         """
+        # A doorbell announcement marked the next poll as fast (skip the slow
+        # history groups); consume the flag so only that one poll is fast and
+        # the following scheduled poll runs the full set.
+        fast = self._pending_fast_poll
+        self._pending_fast_poll = False
         for attempt in range(self._POLL_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(
@@ -575,7 +589,8 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
                 )
             try:
                 return await self.config_entry.runtime_data.client.async_get_data(
-                    include_previous_day=include_previous_day
+                    include_previous_day=include_previous_day,
+                    fast=fast,
                 )
             except ColmiRingApiClientBusyError:
                 return _POLL_BUSY
@@ -619,6 +634,11 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             hrv_enabled,
             include_previous_day,
         ) = await self._async_backfill_flags()
+        # Peek at the fast-poll flag before _async_try_poll consumes it, so
+        # the merge below can carry over the previous values for the history
+        # keys a fast poll skipped (a doorbell poll must not blank the
+        # stress/temperature/sleep sensors).
+        was_fast = self._pending_fast_poll
         data = await self._async_try_poll(include_previous_day=include_previous_day)
         if data is _POLL_BUSY:
             # The link was busy for longer than the poll's short wait: the
@@ -654,6 +674,26 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return self.data
         self._failed_cycles = 0
+        if was_fast and self.data is not None:
+            # A fast (doorbell) poll skipped the history groups; carry the
+            # previous values forward for those keys so a fresh-sample
+            # announcement does not blank the stress/temperature/sleep/hrv
+            # sensors until the next full poll.
+            for key in (
+                "stress",
+                "stress_timestamp",
+                "hrv",
+                "hrv_timestamp",
+                "hrv_entries",
+                "skin_temperature",
+                "skin_temperature_timestamp",
+                "sleep_stage",
+                "sleep_stage_timestamp",
+                "sport_bins",
+                "prev_day",
+            ):
+                if data.get(key) is None and self.data.get(key) is not None:
+                    data[key] = self.data[key]
         self._apply_spo2_reading(data)
         self._apply_live_heart_rate(data)
         self._apply_hrv_reading(data)
@@ -671,20 +711,38 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             self.hr_live = None
         # Independent of the live-state logic above: samples the ring recorded
         # while out of range belong in the history even when the live sensor is
-        # currently stale/unknown.
+        # currently stale/unknown. Backfill writes to the recorder (SQLite),
+        # not the BLE link, so it runs as a background task instead of holding
+        # up the coordinator's refresh completion: a slow recorder write must
+        # not delay the entities' state update or the next scheduled poll.
         if self.backfill is not None:
-            try:
-                await self.backfill.async_sync(
-                    data,
-                    hr_enabled=hr_enabled,
-                    steps_enabled=steps_enabled,
-                    hrv_enabled=hrv_enabled,
-                    retry_day=data.get("prev_day"),
-                )
-            except Exception:  # noqa: BLE001
-                LOGGER.exception("Colmi ring history backfill errored")
+            self.hass.async_create_task(
+                self._async_backfill(data, hr_enabled, steps_enabled, hrv_enabled),
+                "colmi_ring_backfill",
+            )
         self._apply_poll_interval(data)
         return data
+
+    async def _async_backfill(
+        self,
+        data: dict[str, Any],
+        hr_enabled: bool,
+        steps_enabled: bool,
+        hrv_enabled: bool,
+    ) -> None:
+        """Run one history-backfill pass; errors are logged, never raised."""
+        if self.backfill is None:
+            return
+        try:
+            await self.backfill.async_sync(
+                data,
+                hr_enabled=hr_enabled,
+                steps_enabled=steps_enabled,
+                hrv_enabled=hrv_enabled,
+                retry_day=data.get("prev_day"),
+            )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Colmi ring history backfill errored")
 
     def _apply_spo2_reading(self, data: dict[str, Any]) -> None:
         """Overlay the persisted on-demand SpO2 reading, if any."""
