@@ -290,6 +290,7 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
     client = ColmiRingApiClient.__new__(ColmiRingApiClient)
     client._ring_address = "AA:BB:CC:DD:EE:FF"
     client._measuring = None
+    client._pipeline_poll = False
     # Slot/cache attributes the history readers touch (group 3a/3b). None
     # means "never read", so the first full poll attempts each read once.
     client._stress_reading = None

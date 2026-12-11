@@ -30,6 +30,7 @@ from .const import (
     CONF_MOTION_LOG_SAMPLES,
     CONF_MOTION_SENSOR_UPDATE_S,
     CONF_MOTION_STREAM_TIMEOUT,
+    CONF_PIPELINE_POLL,
     CONF_POLL_MAX_INTERVAL,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
@@ -351,6 +352,14 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_BACKFILL_ON_RECONNECT,
                         default=self.config_entry.options.get(
                             CONF_BACKFILL_ON_RECONNECT, True
+                        ),
+                    ): selector.BooleanSelector(),
+                    # Experiment: burst poll groups instead of serial
+                    # command/reply; applies on reload (see api.py).
+                    vol.Optional(
+                        CONF_PIPELINE_POLL,
+                        default=self.config_entry.options.get(
+                            CONF_PIPELINE_POLL, False
                         ),
                     ): selector.BooleanSelector(),
                     # --- Proximity ("Seen by") vote tunables -----------------
