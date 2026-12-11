@@ -1,0 +1,512 @@
+"""
+Unit tests for the responsiveness work: transaction splitting, fast polls,
+conditional post-stream refresh, and user-priority lock yielding.
+
+These exercise the *logic* added for making the integration responsive to
+user input (button presses, setting toggles, wave/touch switches) rather than
+letting background polls starve it. Home Assistant is stubbed by conftest's
+auto-dummy finder, so the classes are imported for real and driven with fakes
+where a full HA runtime is not available.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from custom_components.colmi_ring.api import (
+    ColmiRingApiClient,
+    ColmiRingApiClientBusyError,
+    SharedLink,
+)
+from custom_components.colmi_ring.coordinator import ColmiRingDataUpdateCoordinator
+from custom_components.colmi_ring.motion_manager import MotionManager
+
+
+# ---------------------------------------------------------------------------
+# Helpers / fakes
+# ---------------------------------------------------------------------------
+
+
+class _FakeHass:
+    """Minimal HomeAssistant stand-in: records created tasks, no event loop."""
+
+    def __init__(self) -> None:
+        self.created_tasks: list[tuple[Any, str]] = []
+
+    def async_create_task(self, coro, name: str = "") -> None:  # noqa: ANN001
+        # Close the coroutine so asyncio does not warn about it never being
+        # awaited; we only care that the task was *created*, not run. The
+        # coordinator's async_request_refresh may be an auto-dummy returning
+        # None under conftest, so tolerate a non-coroutine value.
+        close = getattr(coro, "close", None)
+        if callable(close):
+            close()
+        self.created_tasks.append((coro, name))
+
+
+class _FakeMotion:
+    """Motion manager stand-in exposing only ``holds_link``."""
+
+    def __init__(self, holds: bool) -> None:
+        self.holds_link = holds
+
+
+def _make_coordinator(holds_link: bool = False) -> ColmiRingDataUpdateCoordinator:
+    """Build a coordinator with the attributes the tests touch.
+
+    ``DataUpdateCoordinator.__init__`` is an auto-dummy under conftest, so the
+    instance has none of the real attributes; the ones the logic under test
+    reads/writes are set here directly. ``async_request_refresh`` is stubbed
+    with a coroutine function so callers that hand it to the event loop get a
+    real (closable) coroutine instead of an auto-dummy None.
+    """
+    coord = ColmiRingDataUpdateCoordinator.__new__(ColmiRingDataUpdateCoordinator)
+    coord._poll_blocked_by_stream = False
+    coord._pending_fast_poll = False
+    coord._notice_poll_at = None
+    coord.motion = _FakeMotion(holds_link) if holds_link else None
+    coord.ring_busy = None
+    coord.data = None
+
+    async def _refresh() -> None:
+        return None
+
+    coord.async_request_refresh = _refresh  # type: ignore[method-assign]
+    return coord
+
+
+# ---------------------------------------------------------------------------
+# 1. _poll_blocked_by_stream flag lifecycle
+# ---------------------------------------------------------------------------
+
+
+def test_poll_blocked_flag_starts_false() -> None:
+    """A fresh coordinator has never had a poll blocked by a stream."""
+    coord = _make_coordinator()
+    assert coord._poll_blocked_by_stream is False
+
+
+def test_motion_refresh_skipped_when_no_poll_blocked() -> None:
+    """A stream that never blocked a poll triggers no catch-up refresh.
+
+    This is the common case: streams are usually shorter than the poll
+    interval, so no scheduled poll was skipped and the frozen values are
+    still fresh. The post-stream refresh would be pure overhead.
+    """
+    hass = _FakeHass()
+    coord = _make_coordinator()
+    coord._poll_blocked_by_stream = False
+
+    manager = MotionManager.__new__(MotionManager)
+    manager._hass = hass
+    manager._coordinator = coord
+
+    manager._request_refresh()
+
+    # No task created: the refresh was correctly skipped.
+    assert hass.created_tasks == []
+    # The flag stays False (nothing to consume).
+    assert coord._poll_blocked_by_stream is False
+
+
+def test_motion_refresh_runs_and_clears_flag_when_poll_blocked() -> None:
+    """When a poll WAS blocked, the stream end triggers one catch-up refresh
+    and consumes the flag so it does not fire again."""
+    hass = _FakeHass()
+    coord = _make_coordinator()
+    coord._poll_blocked_by_stream = True
+
+    manager = MotionManager.__new__(MotionManager)
+    manager._hass = hass
+    manager._coordinator = coord
+
+    manager._request_refresh()
+
+    # Exactly one refresh task was created, named for the post-stream refresh.
+    assert len(hass.created_tasks) == 1
+    _, name = hass.created_tasks[0]
+    assert name == "colmi_ring_post_stream_refresh"
+    # The flag was consumed so a second stream end will not re-trigger.
+    assert coord._poll_blocked_by_stream is False
+
+
+def test_poll_blocked_flag_set_by_holds_link_gate() -> None:
+    """The coordinator's holds_link gate records that a poll was blocked.
+
+    Drives the real ``_async_update_data`` gate branch with a motion manager
+    that holds the link, and asserts the flag is raised. The rest of the poll
+    is short-circuited by the gate, so no client is needed.
+    """
+    coord = _make_coordinator(holds_link=True)
+    coord.data = {"heart_rate": 70}  # last known values to return
+
+    # _async_update_data returns early on holds_link before touching the
+    # client, so this is safe to call with no runtime_data configured.
+    result = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        coord._async_update_data()
+    )
+
+    assert coord._poll_blocked_by_stream is True
+    # The gate returns the last known data unchanged.
+    assert result == {"heart_rate": 70}
+
+
+# ---------------------------------------------------------------------------
+# 2. Fast (doorbell) poll flag
+# ---------------------------------------------------------------------------
+
+
+def test_pending_fast_poll_starts_false() -> None:
+    coord = _make_coordinator()
+    assert coord._pending_fast_poll is False
+
+
+def test_doorbell_sets_pending_fast_poll() -> None:
+    """A new-data doorbell marks the next poll as fast (skip history groups).
+
+    The cooldown and busy gates must not be in the way for this test, so the
+    coordinator is built with no motion and nothing busy.
+    """
+    hass = _FakeHass()
+    coord = _make_coordinator()
+    coord.hass = hass
+
+    coord.async_note_new_data("heart rate")
+
+    assert coord._pending_fast_poll is True
+    # A refresh task was scheduled (its body is closed by the fake hass).
+    assert len(hass.created_tasks) == 1
+
+
+def test_doorbell_cooldown_suppresses_second_fast_poll() -> None:
+    """The 60s cooldown coalesces a burst of announcements into one poll."""
+    hass = _FakeHass()
+    coord = _make_coordinator()
+    coord.hass = hass
+
+    coord.async_note_new_data("heart rate")
+    first_count = len(hass.created_tasks)
+    coord.async_note_new_data("heart rate")  # within cooldown
+    second_count = len(hass.created_tasks)
+
+    assert first_count == 1
+    assert second_count == 1  # no second task created
+
+
+def test_doorbell_skipped_while_ring_busy() -> None:
+    """No doorbell poll while an on-demand measurement owns the ring."""
+    hass = _FakeHass()
+    coord = _make_coordinator()
+    coord.hass = hass
+    coord.ring_busy = "heart rate"
+
+    coord.async_note_new_data("heart rate")
+
+    assert len(hass.created_tasks) == 0
+    assert coord._pending_fast_poll is False
+
+
+# ---------------------------------------------------------------------------
+# 3. Fast poll returns the right shape (async_get_data fast path)
+# ---------------------------------------------------------------------------
+
+
+class _FakeConn:
+    """Records the commands a poll group issues; answers with canned values."""
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    async def get_hr_log_settings(self):  # noqa: ANN201
+        self.commands.append("hr_settings")
+        return None
+
+    async def get_battery(self):  # noqa: ANN201
+        self.commands.append("battery")
+
+        class _Info:
+            battery_level = 80
+            charging = False
+
+        return _Info()
+
+    async def get_steps(self, _target):  # noqa: ANN001, ANN201
+        self.commands.append("steps")
+        return []
+
+    async def set_time(self, _ts):  # noqa: ANN001, ANN201
+        self.commands.append("set_time")
+        # A capability bitmap with everything supported, so no group is gated
+        # off and the test exercises the full fast-path key set.
+        return {
+            "mSupportHrv": True,
+            "mSupportTemperature": True,
+            "mSupportBloodOxygen": True,
+            "mSupportPressure": True,
+            "mNewSleepProtocol": True,
+        }
+
+    async def get_heart_rate_log(self):  # noqa: ANN201
+        self.commands.append("hr_log")
+        return None
+
+    async def get_hrv_pref(self):  # noqa: ANN201
+        self.commands.append("hrv_pref")
+        return True
+
+    async def get_temp_pref(self):  # noqa: ANN201
+        self.commands.append("temp_pref")
+        return True
+
+    async def get_spo2_pref(self):  # noqa: ANN201
+        self.commands.append("spo2_pref")
+        return True
+
+    # History reads (groups 3a/3b). The full poll reaches these; the fast
+    # poll must never. They record the call and answer with None so the
+    # poll's "empty history" branch runs without a real ring.
+    async def get_stress_log(self):  # noqa: ANN201
+        self.commands.append("stress")
+        return None
+
+    async def get_hrv_log(self, days_ago=0):  # noqa: ANN001, ANN201
+        self.commands.append("hrv_history")
+        return None
+
+    async def get_temperature_log(self):  # noqa: ANN201
+        self.commands.append("temperature")
+        return []
+
+    async def get_sleep_log(self):  # noqa: ANN201
+        self.commands.append("sleep")
+        return None
+
+
+def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
+    """Build a client whose shared link yields ``conn`` for every acquire."""
+    client = ColmiRingApiClient.__new__(ColmiRingApiClient)
+    client._ring_address = "AA:BB:CC:DD:EE:FF"
+    client._measuring = None
+    # Slot/cache attributes the history readers touch (group 3a/3b). None
+    # means "never read", so the first full poll attempts each read once.
+    client._stress_reading = None
+    client._stress_slot = None
+    client._hrv_log = None
+    client._hrv_slot = None
+    client._temp_log = None
+    client._temp_slot = None
+    client._sleep_log = None
+    client._sleep_slot = None
+
+    class _FakeLink:
+        def acquire(self, purpose, wait_s):  # noqa: ANN001, ARG002
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return conn
+
+                async def __aexit__(self_inner, *exc):
+                    return False
+
+            return _Ctx()
+
+    client._link = _FakeLink()
+    return client
+
+
+def test_fast_poll_skips_history_groups() -> None:
+    """A fast poll runs groups 1+2 only and never touches the history reads.
+
+    The stress/HRV/temperature/sleep commands (groups 3a/3b) must not appear
+    in the recorded command list, and the returned dict must carry None for
+    every history key while keeping the live values.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn)
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=True)
+    )
+
+    # Group 1 + 2 commands ran...
+    assert "hr_settings" in conn.commands
+    assert "battery" in conn.commands
+    assert "steps" in conn.commands
+    assert "set_time" in conn.commands
+    assert "hr_log" in conn.commands
+    # ...and the history reads did not.
+    history_cmds = {"stress", "hrv_history", "temperature", "sleep"}
+    assert not (history_cmds & set(conn.commands)), (
+        f"fast poll issued history commands: {conn.commands}"
+    )
+
+    # Live values are present; history keys are None.
+    assert result["battery_level"] == 80
+    assert result["heart_rate"] is None  # fake HR log returned None
+    for key in (
+        "stress",
+        "stress_timestamp",
+        "hrv",
+        "hrv_timestamp",
+        "skin_temperature",
+        "skin_temperature_timestamp",
+        "sleep_stage",
+        "sleep_stage_timestamp",
+        "prev_day",
+    ):
+        assert result[key] is None, f"fast poll left a non-None {key}"
+
+
+def test_full_poll_includes_history_keys() -> None:
+    """A full poll (fast=False) carries the history keys in its result dict.
+
+    The fake connection answers None for the history reads, but the keys must
+    be present (not missing) so the coordinator's merge logic can rely on
+    them. This is the contrast case to the fast poll above.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn)
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # Every history key is present in a full poll's result.
+    for key in (
+        "stress",
+        "stress_timestamp",
+        "hrv",
+        "hrv_timestamp",
+        "skin_temperature",
+        "skin_temperature_timestamp",
+        "sleep_stage",
+        "sleep_stage_timestamp",
+        "prev_day",
+        "hrv_entries",
+    ):
+        assert key in result, f"full poll result missing {key}"
+
+
+# ---------------------------------------------------------------------------
+# 4. User-priority lock yielding (_user_waiting)
+# ---------------------------------------------------------------------------
+
+
+def _make_shared_link() -> SharedLink:
+    """Build a SharedLink without running __init__ (which needs a real hass)."""
+    link = SharedLink.__new__(SharedLink)
+    link._address = "AA:BB:CC:DD:EE:FF"
+    link._hass = _FakeHass()
+    link._conn = None
+    link._connect_lock = asyncio.Lock()
+    link._tx_lock = asyncio.Lock()
+    link._tx_holder = ""
+    link._user_waiting = False
+    link._users = 0
+    link._exclusive = False
+    link._idle_handle = None
+    return link
+
+
+def test_user_waiting_starts_false() -> None:
+    link = _make_shared_link()
+    assert link._user_waiting is False
+
+
+def test_busy_error_names_the_blocker() -> None:
+    """The busy error identifies the blocked purpose and the holder."""
+    link = _make_shared_link()
+    link._tx_holder = "poll"
+
+    err = link._busy("blink", "another transaction")
+
+    assert isinstance(err, ColmiRingApiClientBusyError)
+    message = str(err)
+    # New phrasing: "<purpose> transaction was blocked by a pending <holder>".
+    assert "blink transaction was blocked by a pending poll transaction" in message
+
+
+def test_busy_error_generic_when_no_holder_known() -> None:
+    """With no recorded holder, the message falls back to the generic form."""
+    link = _make_shared_link()
+    link._tx_holder = ""
+
+    err = link._busy("blink", "an exclusive session")
+
+    assert "blink transaction was blocked by an exclusive session" in str(err)
+
+
+def test_user_purpose_set_is_complete() -> None:
+    """Every user-initiated purpose is in the priority set.
+
+    Guards against a new user action being added without it being recognised
+    as user-priority (which would let a poll starve it). The set is read from
+    the source so the test tracks the implementation.
+    """
+    import inspect
+
+    from custom_components.colmi_ring import api as api_module
+
+    source = inspect.getsource(api_module.SharedLink.acquire)
+    # The is_user tuple in acquire() lists the user purposes.
+    expected = {
+        "blink",
+        "reboot",
+        "settings",
+        "spo2",
+        "live-hr",
+        "hrv",
+        "battery",
+        "set-time",
+        "probe",
+    }
+    for purpose in expected:
+        assert f'"{purpose}"' in source, f"{purpose} missing from is_user set"
+
+
+# ---------------------------------------------------------------------------
+# 5. Coordinator preference patching (setting toggle fast path)
+# ---------------------------------------------------------------------------
+
+
+def test_async_patch_preferences_merges_into_data() -> None:
+    """Patching merges the new values and leaves the rest untouched."""
+    coord = _make_coordinator()
+    coord.data = {
+        "heart_rate": 70,
+        "hrv_monitoring": False,
+        "temperature_monitoring": True,
+    }
+
+    patched: dict[str, Any] = {}
+
+    def _capture(data):  # noqa: ANN001
+        patched.update(data)
+
+    coord.async_set_updated_data = _capture  # type: ignore[method-assign]
+
+    coord.async_patch_preferences(hrv_monitoring=True)
+
+    assert patched["hrv_monitoring"] is True
+    assert patched["heart_rate"] == 70  # untouched
+    assert patched["temperature_monitoring"] is True  # untouched
+
+
+def test_async_patch_preferences_noop_without_data() -> None:
+    """Patching before any poll has data is a safe no-op."""
+    coord = _make_coordinator()
+    coord.data = None
+
+    called = False
+
+    def _capture(data):  # noqa: ANN001, ARG001
+        nonlocal called
+        called = True
+
+    coord.async_set_updated_data = _capture  # type: ignore[method-assign]
+
+    coord.async_patch_preferences(hrv_monitoring=True)
+
+    assert called is False

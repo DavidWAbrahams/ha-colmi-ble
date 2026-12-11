@@ -137,3 +137,18 @@ _ha_util.__path__ = []
 _ha_util.dt = _dt_mod
 sys.modules["homeassistant.util"] = _ha_util
 sys.modules["homeassistant.util.dt"] = _dt_mod
+
+# A real ``homeassistant.core`` carrying a pass-through ``callback`` decorator.
+# The auto-dummy would turn ``@callback`` into a non-callable instance (the
+# decorator is a class, so ``callback(func)`` builds one); the real decorator
+# is a marker that returns the function unchanged, so a pass-through is
+# behaviourally correct and lets @callback-decorated methods be unit-tested.
+def _callback(func):
+    return func
+
+
+_ha_core = types.ModuleType("homeassistant.core")
+_ha_core.callback = _callback
+_ha_core.HomeAssistant = _make("HomeAssistant")
+sys.modules["homeassistant.core"] = _ha_core
+_ha_root.core = _ha_core
