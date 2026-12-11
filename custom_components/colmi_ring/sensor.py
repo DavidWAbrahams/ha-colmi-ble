@@ -474,14 +474,21 @@ class ColmiRingLastSeenBySensor(ColmiRingEntity, SensorEntity):
         self.async_write_ha_state()
 
     def _proxy_device(self, source: str) -> dr.DeviceEntry | None:
-        """Find the proxy/adapter device whose bluetooth MAC is ``source``."""
+        """Find the proxy/adapter device whose bluetooth MAC is ``source``.
+
+        The proxy belongs to the bluetooth/ESPHome integration, not this
+        entry, so the lookup is cross-entry: ``async_get_devices`` with no
+        ``config_entry_id`` searches every entry (``async_get_device`` and
+        ``async_get_device_by_connection`` are scoped to one entry and would
+        miss it). The first match wins, as before.
+        """
         registry = dr.async_get(self._hass)
         for candidate in (source, source.upper(), source.lower()):
-            device = registry.async_get_device(
+            devices = registry.async_get_devices(
                 connections={(dr.CONNECTION_BLUETOOTH, candidate)}
             )
-            if device is not None:
-                return device
+            if devices:
+                return devices[0]
         return None
 
     @property

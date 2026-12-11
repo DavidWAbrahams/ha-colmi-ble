@@ -95,8 +95,11 @@ def ring_model_name(hass: HomeAssistant, entry: ColmiRingConfigEntry) -> str:
     survives later renames while an unstamped entry still gets the best the
     caches can offer.
     """
-    device = async_get_device_registry(hass).async_get_device(
-        identifiers={(DOMAIN, entry.entry_id)}
+    # ``async_get_device`` is deprecated (identifiers/connections are no longer
+    # unique across config entries); the per-entry lookup is scoped to this
+    # entry's id, which is exactly what ``async_get_device_by_identifier`` does.
+    device = async_get_device_registry(hass).async_get_device_by_identifier(
+        (DOMAIN, entry.entry_id), entry.entry_id
     )
     for candidate in (
         str(entry.data.get(CONF_ADVERTISED_NAME) or ""),
