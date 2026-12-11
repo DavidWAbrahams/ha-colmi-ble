@@ -165,8 +165,13 @@ def _write_needs_response(char: BleakGATTCharacteristic) -> bool:
 
 # How long to wait for a (possibly multi-packet) reply to a single command.
 # The upstream library uses a fixed 2s which is too tight over a Bluetooth
-# proxy, so we raise it.
-REPLY_TIMEOUT = 10.0
+# proxy, so we raise it. Measured on the R08+ rings over ESPHome proxies:
+# every poll command answers, but ~9-10s per command is common - right at the
+# old 10s edge - so borderline replies were regularly discarded as "did not
+# answer". 15s keeps a comfortably slow bound while ending the old near-
+# deterministic timeout storm; the per-command DEBUG line below confirms the
+# real reply latencies in the field.
+REPLY_TIMEOUT = 15.0
 # How long to wait for the FIRST big-data (``bc``) reply frame, then the brief
 # extra window to drain the rest of a multi-frame burst. Big-data answers come
 # back-to-back, so a short post-first drain is enough for a day's blocks, and
@@ -1337,11 +1342,27 @@ class _RingConnection:
         # silent/dead, one that sent other frames is answering but not this
         # command. The link age and dead flag round out the picture.
         rx_before = self._rx_count
+        sent_at = time.monotonic()
         await self._send(packet)
         reply = asyncio.ensure_future(self._queues[cmd].get())
         dropped = asyncio.ensure_future(self.dead.wait())
         try:
             done, _ = await asyncio.wait({reply, dropped}, timeout=REPLY_TIMEOUT)
+            if reply in done and not reply.cancelled():
+                # Slow-reply diagnosis: the R08+ family answers every poll
+                # command but sometimes ~9s per command, which the old 10s
+                # budget treated as a timeout. Log the true latency so the
+                # field data shows which commands are slow and by how much.
+                elapsed = time.monotonic() - sent_at
+                if elapsed > 2.0:
+                    LOGGER.debug(
+                        "Colmi ring %s command 0x%02X answered in %.2fs"
+                        " (purpose=%s)",
+                        self._address,
+                        cmd,
+                        elapsed,
+                        self.purpose,
+                    )
             if not done:
                 arrived = self._rx_count - rx_before
                 age = (
