@@ -273,10 +273,15 @@ async def async_setup_entry(
         touch=touch,
     )
 
-    # https://developers.home-assistant.io/docs/integration_fetching_data#coordinated-single-api-poll-for-data-for-all-entities
-    # TODO: When code is stable, this could become coordinator.async_refresh()
-    # which ignores errors from the first refresh.
-    await coordinator.async_config_entry_first_refresh()
+    # Kick off the first poll in the background instead of blocking setup on
+    # it. The config flow already proved the ring is reachable (via the
+    # lightweight probe), so a failed first poll is a transient BLE issue,
+    # not a reason to refuse the entry. Entities appear immediately with
+    # unknown state and fill in when the background poll completes (~10-30s).
+    hass.async_create_task(
+        coordinator.async_refresh(),
+        "colmi_ring_first_poll",
+    )
 
     # Dev-only raw-packet capture service (see debug_probe.py), shown in
     # Developer Actions as colmi_ring.debug_packet_probe. Registered per

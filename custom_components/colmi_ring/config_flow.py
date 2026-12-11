@@ -301,7 +301,11 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
                 hass=self.hass,
                 ring_address=ring_address,
             )
-            await client.async_get_data()
+            # Lightweight probe (single battery command) instead of a full
+            # poll: proves the ring is reachable and speaks the Colmi
+            # protocol in ~2-5s instead of ~30-90s. The first real poll
+            # runs after the entry is set up (see __init__.py).
+            await client.async_probe_connection()
 
 
 class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):

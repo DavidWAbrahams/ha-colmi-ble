@@ -3500,6 +3500,19 @@ class ColmiRingApiClient:
             except ColmiRingApiClientError:
                 return echoed
 
+    async def async_probe_connection(self) -> None:
+        """
+        Lightweight connection probe: connect, read battery, disconnect.
+
+        Used by the config flow's credential test instead of a full poll.
+        Proves the ring is reachable and speaks the Colmi protocol with a
+        single command exchange (~2-5s) instead of the full 15+ command
+        poll (~30-90s). Raises :class:`ColmiRingApiClientError` if the
+        ring cannot be reached or does not answer.
+        """
+        async with self._link.acquire("probe", USER_LOCK_WAIT_S) as conn:
+            await conn.get_battery()
+
     async def async_get_battery(self) -> dict[str, Any]:
         """Return battery level + charging state."""
         async with self._link.acquire("battery", USER_LOCK_WAIT_S) as conn:
