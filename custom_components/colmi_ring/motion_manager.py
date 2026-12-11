@@ -1083,12 +1083,27 @@ class MotionManager:
 
     def _request_refresh(self) -> None:
         """
-        Kick the coordinator now that the ring is free again.
+        Kick the coordinator now that the ring is free again — but only if a
+        poll was actually blocked by the stream.
+
+        A stream shorter than the poll interval never blocked a scheduled
+        poll (the coordinator's ``holds_link`` gate never fired), so the
+        frozen values are still fresh and a catch-up poll would be pure
+        overhead. The coordinator sets ``_poll_blocked_by_stream`` when a
+        refresh is skipped because the stream holds the link; this consumes
+        that flag and refreshes only when it is set.
 
         Both call sites are synchronous, so the refresh coroutine has to be
         handed to the event loop instead of merely created (which would warn
         "coroutine ... was never awaited").
         """
+        if not self._coordinator._poll_blocked_by_stream:
+            LOGGER.debug(
+                "Colmi ring stream ended without blocking a poll; "
+                "skipping the post-stream catch-up refresh"
+            )
+            return
+        self._coordinator._poll_blocked_by_stream = False
         self._hass.async_create_task(
             self._coordinator.async_request_refresh(),
             "colmi_ring_post_stream_refresh",

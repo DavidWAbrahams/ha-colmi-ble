@@ -157,6 +157,12 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # history groups (a fresh-sample notice only needs the live log);
         # consumed and cleared by _async_try_poll.
         self._pending_fast_poll = False
+        # Set when a scheduled poll was skipped because the motion stream
+        # held the link exclusively; the motion manager reads it on stream
+        # end to decide whether a catch-up poll is actually needed. A stream
+        # shorter than the poll interval never blocks a poll, so the flag
+        # stays False and no post-stream refresh runs.
+        self._poll_blocked_by_stream = False
 
     # Throttle for the seen signal: the timestamp is floored to whole
     # seconds, so every advertisement/notification within the same second is
@@ -627,6 +633,11 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             # Wave detection is deliberately absent from this gate: it shares
             # the link, and its commands only queue briefly behind the link's
             # transaction lock.
+            # Record that a poll was actually blocked, so the motion manager's
+            # post-stream refresh knows a catch-up poll is warranted. A stream
+            # that ends before any scheduled poll fires leaves this False and
+            # skips the refresh entirely.
+            self._poll_blocked_by_stream = True
             return self.data
         (
             hr_enabled,
