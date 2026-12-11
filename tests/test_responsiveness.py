@@ -12,6 +12,9 @@ where a full HA runtime is not available.
 from __future__ import annotations
 
 import asyncio
+import time
+from collections import deque
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,9 +24,11 @@ from custom_components.colmi_ring.api import (
     ColmiRingApiClientBusyError,
     SharedLink,
 )
-from custom_components.colmi_ring.coordinator import ColmiRingDataUpdateCoordinator
+from custom_components.colmi_ring.coordinator import (
+    ColmiRingDataUpdateCoordinator,
+    _Sighting,
+)
 from custom_components.colmi_ring.motion_manager import MotionManager
-
 
 # ---------------------------------------------------------------------------
 # Helpers / fakes
@@ -301,6 +306,20 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
     client._temp_slot = None
     client._sleep_log = None
     client._sleep_slot = None
+    # Cached settings/prefs (see SETTINGS_RECONCILE_S): None + never-read
+    # means the first poll reconciles, matching the serial-command fakes.
+    client._settings_cache = None
+    client._hrv_pref_cache = None
+    client._temp_pref_cache = None
+    client._spo2_pref_cache = None
+    client._config_read_at = None
+
+    client._link = _link_for(conn)
+    return client
+
+
+def _link_for(conn: _FakeConn) -> Any:  # noqa: ANN401
+    """A fake link yielding ``conn`` for every acquire (with lock stats)."""
 
     class _FakeLink:
         # Counter the poll's final DEBUG line reports; mirror SharedLink.
@@ -309,16 +328,15 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
 
         def acquire(self, purpose, wait_s):  # noqa: ANN001, ARG002
             class _Ctx:
-                async def __aenter__(self_inner):
+                async def __aenter__(self_inner):  # noqa: N805
                     return conn
 
-                async def __aexit__(self_inner, *exc):
+                async def __aexit__(self_inner, *exc):  # noqa: N805
                     return False
 
             return _Ctx()
 
-    client._link = _FakeLink()
-    return client
+    return _FakeLink()
 
 
 def test_fast_poll_skips_history_groups() -> None:
@@ -335,8 +353,7 @@ def test_fast_poll_skips_history_groups() -> None:
         client.async_get_data(fast=True)
     )
 
-    # Group 1 + 2 commands ran...
-    assert "hr_settings" in conn.commands
+    # Group 1 + 2 quick commands ran...
     assert "battery" in conn.commands
     assert "steps" in conn.commands
     assert "set_time" in conn.commands
@@ -345,6 +362,12 @@ def test_fast_poll_skips_history_groups() -> None:
     history_cmds = {"stress", "hrv_history", "temperature", "sleep"}
     assert not (history_cmds & set(conn.commands)), (
         f"fast poll issued history commands: {conn.commands}"
+    )
+    # Nor did it re-read the cached settings/prefs: those reconcile only on
+    # scheduled polls (SETTINGS_RECONCILE_S); a doorbell poll must be quick.
+    config_cmds = {"hr_settings", "hrv_pref", "temp_pref", "spo2_pref"}
+    assert not (config_cmds & set(conn.commands)), (
+        f"fast poll re-read cached config: {conn.commands}"
     )
 
     # Live values are present; history keys are None.
@@ -547,3 +570,126 @@ def test_both_clients_accept_fast_keyword() -> None:
     for keyword in ("include_previous_day", "fast"):
         assert keyword in colmi_params, f"Colmi client missing {keyword}"
         assert keyword in ycbt_params, f"YCBT client missing {keyword}"
+
+
+# ---------------------------------------------------------------------------
+# 7. Cached settings/prefs reconcile cadence (over-polling fix #1)
+# ---------------------------------------------------------------------------
+
+
+def test_full_poll_caches_config_and_skips_next_reconcile() -> None:
+    """The second full poll within the reconcile window must not re-ask.
+
+    Poll 1 reads the HR settings and the three monitoring preferences and
+    stamps the read; poll 2 (same client, window still fresh) must issue
+    neither the 0x16 nor the 0x38/0x3A/0x2C queries, yet still report the
+    cached preference states in its result.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn)
+
+    asyncio.new_event_loop().run_until_complete(client.async_get_data())
+
+    assert "hr_settings" in conn.commands
+    assert "hrv_pref" in conn.commands
+    assert "temp_pref" in conn.commands
+    assert "spo2_pref" in conn.commands
+    assert client._config_read_at is not None
+
+    conn2 = _FakeConn()
+    client2 = client  # same caches, fresh connection recorder
+    client2._link = _link_for(conn2)
+    result = asyncio.new_event_loop().run_until_complete(client2.async_get_data())
+
+    config_cmds = {"hr_settings", "hrv_pref", "temp_pref", "spo2_pref"}
+    issued = config_cmds & set(conn2.commands)
+    assert not issued, f"second poll re-read cached config: {sorted(issued)}"
+    # Cached states still reported (the fakes answer True to every pref).
+    assert result["hrv_monitoring"] is True
+    assert result["temperature_monitoring"] is True
+    assert result["spo2_monitoring"] is True
+
+
+# ---------------------------------------------------------------------------
+# 8. Absent-ring poll gate (over-polling fix #3)
+# ---------------------------------------------------------------------------
+
+
+class _FakeConnectedClient:
+    """Client stand-in exposing only the ``connected`` property."""
+
+    def __init__(self, connected: bool) -> None:
+        self.connected = connected
+
+
+def _make_presence_coordinator(
+    connected: bool, sight_age_s: float | None
+) -> ColmiRingDataUpdateCoordinator:
+    """Coordinator wired for the absent-ring gate.
+
+    ``sight_age_s=None`` leaves the advertisement pool empty; a number seeds
+    one sighting that old.
+    """
+    coord = _make_coordinator()
+    coord.data = {"heart_rate": 65}
+    coord._poll_skipped_absent = False
+    coord._sightings = deque()
+    coord._seen_listeners = []
+    if sight_age_s is not None:
+        coord._sightings.append(
+            _Sighting(
+                when=time.monotonic() - sight_age_s, source="AA:BB:CC:00:00:01",
+                signal=-60,
+            ),
+        )
+    coord.config_entry = SimpleNamespace(  # type: ignore[attr-defined]
+        options={},
+        runtime_data=SimpleNamespace(client=_FakeConnectedClient(connected)),
+    )
+    coord.hass = _FakeHass()
+    return coord
+
+
+def test_absent_gate_skips_poll_without_link_or_advertisements() -> None:
+    """Disconnected and silence beyond the pool window: the poll is skipped."""
+    coord = _make_presence_coordinator(connected=False, sight_age_s=None)
+
+    result = asyncio.new_event_loop().run_until_complete(coord._async_update_data())
+
+    # The last known data is returned untouched (no client exists to poll:
+    # reaching one would raise AttributeError), and the skip is recorded.
+    assert result == {"heart_rate": 65}
+    assert coord._poll_skipped_absent is True
+
+
+def test_absent_gate_false_for_recent_advertisement_or_open_link() -> None:
+    """A fresh advertisement, or any open link, keeps polling alive."""
+    fresh = _make_presence_coordinator(connected=False, sight_age_s=10.0)
+    assert fresh._ring_absent() is False
+
+    stale = _make_presence_coordinator(connected=False, sight_age_s=10_000.0)
+    assert stale._ring_absent() is True
+
+    linked = _make_presence_coordinator(connected=True, sight_age_s=None)
+    assert linked._ring_absent() is False
+
+
+def test_advertisement_after_absent_skip_schedules_catch_up() -> None:
+    """The first advertisement following an absent-skip wakes the poll now."""
+    coord = _make_presence_coordinator(connected=False, sight_age_s=None)
+    coord._poll_skipped_absent = True
+
+    coord.async_note_ring_seen("AA:BB:CC:00:00:01", -55)
+
+    assert coord._poll_skipped_absent is False
+    assert len(coord.hass.created_tasks) == 1
+    assert coord.hass.created_tasks[0][1] == "colmi_ring_back_in_range_refresh"
+
+
+def test_advertisement_without_pending_skip_schedules_nothing() -> None:
+    """Normal advertisements while polling is healthy wake no extra poll."""
+    coord = _make_presence_coordinator(connected=False, sight_age_s=1.0)
+
+    coord.async_note_ring_seen("AA:BB:CC:00:00:01", -55)
+
+    assert coord.hass.created_tasks == []

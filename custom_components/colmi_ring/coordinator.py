@@ -163,6 +163,12 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # shorter than the poll interval never blocks a poll, so the flag
         # stays False and no post-stream refresh runs.
         self._poll_blocked_by_stream = False
+        # Set when a scheduled poll was skipped because the ring is absent
+        # (link closed and no advertisement within PROXIMITY_MAX_AGE_S, see
+        # _ring_absent). The next advertisement clears it and schedules the
+        # catch-up refresh, so a ring that comes back reports within a
+        # second instead of at the next scheduled poll.
+        self._poll_skipped_absent = False
 
     # Throttle for the seen signal: the timestamp is floored to whole
     # seconds, so every advertisement/notification within the same second is
@@ -204,6 +210,14 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             credited_now = winner != self.last_seen_source
             self.last_seen_source = winner
             self.last_seen_rssi = score
+            if self._poll_skipped_absent:
+                # The ring is back: wake the poll schedule now rather than
+                # waiting out the current (possibly max-length) interval.
+                self._poll_skipped_absent = False
+                self.hass.async_create_task(
+                    self.async_request_refresh(),
+                    "colmi_ring_back_in_range_refresh",
+                )
         seen = datetime.now(tz=UTC).replace(microsecond=0)
         if (
             not credited_now
@@ -622,6 +636,31 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # one that finally reports the device unavailable.
         return None
 
+    def _ring_absent(self) -> bool:
+        """
+        True when the link is closed and no advertisement was heard lately.
+
+        A ring advertises about once per second while disconnected (it
+        pauses primary advertising only while a central holds a GATT
+        connection), so the advertisement pool - the sightings, pruned to
+        PROXIMITY_MAX_AGE_S by the proximity vote - is an authoritative
+        presence signal independent of polls: an off, charged, or
+        walked-out-of-range ring falls silent within that window. The
+        sightings deque holds advertisements only (GATT notifications carry
+        no source), so a connected-then-dropped link cannot keep the pool
+        artificially fresh. While a link is open the ring is by definition
+        present, so the connected check runs first.
+        """
+        try:
+            if self.config_entry.runtime_data.client.connected:
+                return False
+        except AttributeError:
+            # No runtime_data yet (setup's very first refresh): do not skip.
+            return False
+        if not self._sightings:
+            return True
+        return time.monotonic() - self._sightings[-1].when > PROXIMITY_MAX_AGE_S
+
     async def _async_update_data(self) -> Any:
         """Update data via library (merging persisted on-demand readings)."""
         if self.motion is not None and self.motion.holds_link:
@@ -638,6 +677,28 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             # that ends before any scheduled poll fires leaves this False and
             # skips the refresh entirely.
             self._poll_blocked_by_stream = True
+            return self.data
+        if self._ring_absent():
+            # The ring is neither connected nor heard advertising: every
+            # poll attempt would just burn the ~10 s resolve timeout (times
+            # the retry backoff) for a device that is off, charging, or out
+            # of range - measured overnight at hundreds of wasted attempts
+            # for a pair of such rings. Keep the last known values quietly
+            # (no failed-cycle counting: silence is absence, not a fault);
+            # async_note_ring_seen schedules the catch-up refresh the
+            # instant an advertisement returns.
+            self._poll_skipped_absent = True
+            silent_for = (
+                time.monotonic() - self._sightings[-1].when
+                if self._sightings
+                else float("inf")
+            )
+            LOGGER.debug(
+                "Colmi ring poll skipped: no link and no advertisement for"
+                " %.0fs (> %.0fs); waiting for the ring to reappear",
+                silent_for,
+                PROXIMITY_MAX_AGE_S,
+            )
             return self.data
         (
             hr_enabled,

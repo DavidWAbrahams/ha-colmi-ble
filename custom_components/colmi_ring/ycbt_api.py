@@ -717,6 +717,17 @@ class YcbtRingApiClient:
             f"colmi_ring_ycbt_hwm2_{ring_address.lower()}",
         )
 
+    @property
+    def connected(self) -> bool:
+        """
+        True while a session currently owns the ring's single link.
+
+        Unlike the Colmi client this one keeps no idle connection - a GATT
+        link lives exactly as long as its session - so the single-link lock
+        being held is the honest answer to "are we connected right now".
+        """
+        return self._lock.locked()
+
     def _connection(self, purpose: str, lock_wait_s: float) -> _YcbtConnection:
         """A connection that holds the ring's single link for its whole life."""
         return _YcbtConnection(
