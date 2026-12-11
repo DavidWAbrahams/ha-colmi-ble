@@ -2171,6 +2171,10 @@ class SharedLink:
         # One command exchange at a time (held for a whole lease when that
         # lease is exclusive).
         self._tx_lock = asyncio.Lock()
+        # Purpose of whoever currently holds _tx_lock, for busy-error messages.
+        # conn.purpose gets overwritten by each new caller; this records the
+        # *lock holder* so "busy with X" names the actual blocker.
+        self._tx_holder: str = ""
         self._users = 0
         self._exclusive = False
         self._idle_handle: asyncio.TimerHandle | None = None
@@ -2205,6 +2209,11 @@ class SharedLink:
             return conn
 
     def _busy(self, purpose: str, holder: str) -> ColmiRingApiClientBusyError:
+        # Name the actual lock holder when we know it, so the error tells the
+        # user what to wait for (e.g. "busy with a poll") instead of the vague
+        # "another transaction".
+        if self._tx_holder and holder == "another transaction":
+            holder = f"a {self._tx_holder}"
         return ColmiRingApiClientBusyError(
             f"Ring {self._address} is busy with {holder} (this one is a {purpose})"
         )
@@ -2243,6 +2252,7 @@ class SharedLink:
                     conn = await self._ensure_connected(purpose)
                 if not self._exclusive and not self._tx_lock.locked():
                     await self._tx_lock.acquire()
+                    self._tx_holder = purpose
                     have_tx = True
                     break
                 if time.monotonic() >= deadline:
@@ -2264,6 +2274,7 @@ class SharedLink:
             self._users -= 1
             if have_tx:
                 conn.end_transaction()
+                self._tx_holder = ""
                 self._tx_lock.release()
             self._maybe_idle()
 
@@ -2303,6 +2314,7 @@ class SharedLink:
                     await asyncio.sleep(self._LOCK_POLL_S)
                 if not timed_out:
                     await self._tx_lock.acquire()
+                    self._tx_holder = purpose
             except BaseException:
                 self._exclusive = False
                 self._maybe_idle()
@@ -2321,6 +2333,7 @@ class SharedLink:
         finally:
             self._users -= 1
             if exclusive:
+                self._tx_holder = ""
                 self._tx_lock.release()
                 self._exclusive = False
             self._maybe_idle()
@@ -2349,6 +2362,7 @@ class SharedLink:
                 )
             if not self._exclusive and not self._tx_lock.locked():
                 await self._tx_lock.acquire()
+                self._tx_holder = purpose
                 break
             if time.monotonic() >= deadline:
                 holder = (
@@ -2357,12 +2371,14 @@ class SharedLink:
                 raise self._busy(purpose, holder)
             await asyncio.sleep(self._LOCK_POLL_S)
         if self._exclusive:
+            self._tx_holder = ""
             self._tx_lock.release()
             raise self._busy(purpose, "an exclusive session")
         conn.purpose = purpose
         try:
             yield conn
         finally:
+            self._tx_holder = ""
             self._tx_lock.release()
 
     def _cancel_idle(self) -> None:
