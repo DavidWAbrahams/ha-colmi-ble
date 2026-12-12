@@ -1449,7 +1449,7 @@ class _RingConnection:
         dropped = asyncio.ensure_future(self.dead.wait())
         try:
             for _packet, cmd in requests:
-                if dropped.is_set():
+                if dropped.done():
                     break
                 cap = deadline
                 if short_reply and cmd in short_reply:
