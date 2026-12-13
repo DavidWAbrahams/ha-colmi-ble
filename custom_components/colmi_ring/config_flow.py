@@ -349,12 +349,6 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
-                        CONF_BACKFILL_ON_RECONNECT,
-                        default=self.config_entry.options.get(
-                            CONF_BACKFILL_ON_RECONNECT, True
-                        ),
-                    ): selector.BooleanSelector(),
                     # Experiment: burst poll groups instead of serial
                     # command/reply; applies on reload (see api.py).
                     vol.Optional(
