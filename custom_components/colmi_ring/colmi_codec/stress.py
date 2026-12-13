@@ -31,10 +31,15 @@ from . import date_utils
 from .packet import make_packet
 
 CMD_READ_STRESS = 55  # 0x37, called "pressure" upstream
+CMD_AUTO_STRESS_PREF = 54  # 0x36, stress monitoring preference
 
 # Slots in a day, and the minutes each slot covers.
 SLOTS_PER_DAY = 48
 SLOT_MINUTES = 30
+
+# Preference read/write action bytes (same convention as HRV/temperature/SpO2).
+PREF_READ = 0x01
+PREF_WRITE = 0x02
 
 # Packet numbers (byte 1 of the reply).
 PACKET_HEADER = 0x00
@@ -56,6 +61,33 @@ logger = logging.getLogger(__name__)
 def read_stress_packet() -> bytearray:
     """Request today's stress history; the command takes no payload."""
     return make_packet(CMD_READ_STRESS)
+
+
+def read_stress_pref_packet() -> bytearray:
+    """Ask the ring whether all-day stress monitoring is enabled."""
+    return make_packet(CMD_AUTO_STRESS_PREF, bytearray([PREF_READ]))
+
+
+def write_stress_pref_packet(enabled: bool) -> bytearray:
+    """Turn the ring's all-day stress monitoring (and its history) on or off."""
+    return make_packet(
+        CMD_AUTO_STRESS_PREF, bytearray([PREF_WRITE, 0x01 if enabled else 0x00])
+    )
+
+
+def parse_stress_pref_reply(packet: bytearray) -> bool:
+    """
+    Read the enable byte of a 0x36 answer (read reply or write echo).
+
+    Byte 2 == 0x01 means on, matching the HRV/temperature/SpO2 convention.
+    """
+    raw = packet[2]
+    if raw not in (0x00, 0x01):
+        logger.warning(
+            "Unexpected value in stress preference byte %s, defaulting to false",
+            raw,
+        )
+    return raw == 0x01
 
 
 @dataclass

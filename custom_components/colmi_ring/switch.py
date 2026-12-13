@@ -94,6 +94,7 @@ HR_LOGGING_UNIQUE_ID_SUFFIX = "colmi_ring_hr_logging"
 HRV_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_hrv_monitoring"
 TEMP_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_temp_monitoring"
 SPO2_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_spo2_monitoring"
+STRESS_MONITORING_UNIQUE_ID_SUFFIX = "colmi_ring_stress_monitoring"
 
 # Kept as the stream's suffix so existing entities keep their unique ids.
 UNIQUE_ID_SUFFIX = STREAM_UNIQUE_ID_SUFFIX
@@ -153,6 +154,9 @@ async def async_setup_entry(
         # unless the ring answered the 0x2C capability/preference query, which
         # only rings with the blood-oxygen capability do.
         ColmiRingSpo2MonitoringSwitch(coordinator=entry.runtime_data.coordinator),
+        # Stress monitoring (0x36): same pattern. Rings without the stress
+        # capability bit never answer the query, so the switch stays unavailable.
+        ColmiRingStressMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
     ])
     # The touch switch follows the manager rather than the model name, so there
     # is one source for "this ring has a touch surface" (see __init__).
@@ -564,6 +568,84 @@ class ColmiRingHrvMonitoringSwitch(ColmiRingEntity, SwitchEntity):
 
     async def async_turn_off(self, **_kwargs: object) -> None:
         """Tell the ring to stop recording HRV all day."""
+        await self._async_set_monitoring(False)
+
+
+class ColmiRingStressMonitoringSwitch(ColmiRingEntity, SwitchEntity):
+    """
+    Turn the ring's all-day stress monitoring on and off.
+
+    This is the ``0x36`` preference: with it off the ring never samples stress
+    and answers every ``0x37`` history query with "no data", so the Stress
+    sensor stays empty. Unlike the HR/HRV/temperature/SpO2 monitors, stress
+    was not exposed as a switch until now, which is why the Stress metric has
+    never worked: the ring's stress monitoring is OFF by factory default, and
+    without enabling it the history log is always empty.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Monitor Stress"
+    _attr_icon = "mdi:stress-management-outline"
+    _attr_entity_registry_enabled_default = True
+
+    def __init__(self, coordinator: ColmiRingDataUpdateCoordinator) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
+        self._attr_unique_id = (
+            f"{coordinator.config_entry.entry_id}_{STRESS_MONITORING_UNIQUE_ID_SUFFIX}"
+        )
+
+    def _current_state(self) -> bool | None:
+        """The ring's last reported preference, or None when unknown."""
+        data = self.coordinator.data
+        if not data:
+            return None
+        value = data.get("stress_monitoring")
+        return value if isinstance(value, bool) else None
+
+    @property
+    def is_on(self) -> bool:
+        """Whether the ring reported all-day stress monitoring enabled."""
+        return self._current_state() is True
+
+    @property
+    def available(self) -> bool:
+        """
+        Available when the ring has answered the 0x36 query.
+
+        Rings whose capability bit rules out stress are never asked, so their
+        state stays unknown and the switch stays greyed out.
+        """
+        return super().available and self._current_state() is not None
+
+    async def _async_set_monitoring(self, enabled: bool) -> None:
+        """Write the preference and refresh so the state shows the ring's."""
+        self._assert_ring_free()
+        client = self.coordinator.config_entry.runtime_data.client
+        try:
+            result = await client.async_set_stress_monitoring(enabled)
+        except ColmiRingApiClientError as err:
+            LOGGER.warning(
+                "Failed to set Colmi ring stress monitoring to %s: %s",
+                "on" if enabled else "off",
+                err,
+            )
+            raise HomeAssistantError(
+                f"Could not change stress monitoring on the ring: {err}"
+            ) from err
+        LOGGER.debug(
+            "Colmi ring stress monitoring set to %s, ring now reports: %s",
+            "on" if enabled else "off",
+            result,
+        )
+        self.coordinator.async_patch_preferences(stress_monitoring=result)
+
+    async def async_turn_on(self, **_kwargs: object) -> None:
+        """Tell the ring to start recording stress all day."""
+        await self._async_set_monitoring(True)
+
+    async def async_turn_off(self, **_kwargs: object) -> None:
+        """Tell the ring to stop recording stress all day."""
         await self._async_set_monitoring(False)
 
 

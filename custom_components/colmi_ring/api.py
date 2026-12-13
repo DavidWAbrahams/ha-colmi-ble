@@ -850,6 +850,7 @@ class _RingConnection:
             hrv_history.CMD_AUTO_HRV_PREF: hrv_history.parse_hrv_pref_reply,
             temperature.CMD_AUTO_TEMP_PREF: temperature.parse_temp_pref_reply,
             spo2.CMD_AUTO_SPO2_PREF: spo2.parse_spo2_pref_reply,
+            stress.CMD_AUTO_STRESS_PREF: stress.parse_stress_pref_reply,
             real_time.CMD_START_REAL_TIME: real_time.parse_real_time_reading,
             real_time.CMD_STOP_REAL_TIME: real_time.parse_stop_reading,
             set_time_mod.CMD_SET_TIME: set_time_mod.parse_set_time_packet,
@@ -1510,6 +1511,23 @@ class _RingConnection:
         """
         return await self._command(
             hrv_history.write_hrv_pref_packet(enabled), hrv_history.CMD_AUTO_HRV_PREF
+        )
+
+    async def get_stress_pref(self) -> bool:
+        """Read whether the ring's all-day stress monitoring is enabled."""
+        return await self._command(
+            stress.read_stress_pref_packet(), stress.CMD_AUTO_STRESS_PREF
+        )
+
+    async def set_stress_pref(self, enabled: bool) -> bool:
+        """
+        Write the all-day stress monitoring flag; returns the ring's echo.
+
+        The ring answers the write with the same 0x36 frame as a read, so the
+        return value is the ring's own confirmation of the new state.
+        """
+        return await self._command(
+            stress.write_stress_pref_packet(enabled), stress.CMD_AUTO_STRESS_PREF
         )
 
     async def get_temp_pref(self) -> bool:
@@ -2938,6 +2956,7 @@ class ColmiRingApiClient:
         self._hrv_pref_cache: bool | None = None
         self._temp_pref_cache: bool | None = None
         self._spo2_pref_cache: bool | None = None
+        self._stress_pref_cache: bool | None = None
         # Monotonic time of the last poll that (re)read this configuration, or
         # None while never answered. A poll re-reads it only once it is older
         # than SETTINGS_RECONCILE_S: these values change only through a write
@@ -3048,6 +3067,9 @@ class ColmiRingApiClient:
         # definite False skips the 0x37 read so the Stress sensor hides instead
         # of probing a feature the firmware lacks.
         supports_stress: bool | None = None
+        # Same pair for stress monitoring preference (0x36): stress_monitoring
+        # is the ring's answer that the Monitor Stress switch shows.
+        stress_monitoring: bool | None = None
         # Capability gate for sleep (the 0x27 history) from mNewSleepProtocol:
         # True/False once the ring answers command 1, None while unknown. Older
         # firmware that has no per-stage sleep log reports it off, so the Sleep
@@ -3284,6 +3306,10 @@ class ColmiRingApiClient:
                         reqs.append(
                             (spo2.read_spo2_pref_packet(), spo2.CMD_AUTO_SPO2_PREF)
                         )
+                    if supports_stress is not False:
+                        reqs.append(
+                            (stress.read_stress_pref_packet(), stress.CMD_AUTO_STRESS_PREF)
+                        )
                 res = await conn.pipeline_commands(reqs)
                 log = res.get(hr.CMD_READ_HEART_RATE)
                 if hr.CMD_READ_HEART_RATE not in res:
@@ -3324,10 +3350,22 @@ class ColmiRingApiClient:
                                 " query",
                                 self._ring_address,
                             )
+                    if supports_stress is not False:
+                        if stress.CMD_AUTO_STRESS_PREF in res:
+                            stress_monitoring = self._stress_pref_cache = res[
+                                stress.CMD_AUTO_STRESS_PREF
+                            ]
+                        else:
+                            LOGGER.debug(
+                                "Colmi ring %s did not answer stress preference"
+                                " query",
+                                self._ring_address,
+                            )
                 else:
                     hrv_monitoring = self._hrv_pref_cache
                     temperature_monitoring = self._temp_pref_cache
                     spo2_monitoring = self._spo2_pref_cache
+                    stress_monitoring = self._stress_pref_cache
             else:
                 try:
                     log = await conn.get_heart_rate_log()
@@ -3469,6 +3507,7 @@ class ColmiRingApiClient:
                 "hrv": None,
                 "hrv_timestamp": None,
                 "hrv_monitoring": hrv_monitoring,
+                "stress_monitoring": stress_monitoring,
                 "supports_stress": supports_stress,
                 "supports_temperature": supports_temperature,
                 "skin_temperature": None,
@@ -3623,6 +3662,7 @@ class ColmiRingApiClient:
             "hrv": hrv_value,
             "hrv_timestamp": hrv_timestamp,
             "hrv_monitoring": hrv_monitoring,
+            "stress_monitoring": stress_monitoring,
             "supports_stress": supports_stress,
             "supports_temperature": supports_temperature,
             "skin_temperature": temperature_value,
@@ -4047,6 +4087,24 @@ class ColmiRingApiClient:
             except ColmiRingApiClientError:
                 state = echoed
         self._hrv_pref_cache = state
+        return state
+
+    async def async_set_stress_monitoring(self, enabled: bool) -> bool:
+        """
+        Write the all-day stress monitoring preference, then read it back.
+
+        Same pattern as HRV/temperature/SpO2: the 0x36 write is echoed by the
+        ring, and the read after it confirms the new state. Returns the state
+        the ring reports.
+        """
+        async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
+            echoed = await conn.set_stress_pref(enabled)
+            await asyncio.sleep(0.5)
+            try:
+                state = await conn.get_stress_pref()
+            except ColmiRingApiClientError:
+                state = echoed
+        self._stress_pref_cache = state
         return state
 
     async def async_probe_connection(self) -> None:
