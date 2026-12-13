@@ -180,9 +180,11 @@ async def async_setup_entry(
             on_seen=coordinator.async_note_ring_seen,
         )
     else:
+        model_name = ring_model_name(hass, entry)
         client = ColmiRingApiClient(
             hass=hass,
             ring_address=ring_address,
+            model_name=model_name,
             on_seen=coordinator.async_note_ring_seen,
             # The ring pushes notifications on its own (0x73); the
             # coordinator folds each kind into what it already shows.

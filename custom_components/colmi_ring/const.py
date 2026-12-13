@@ -637,6 +637,28 @@ def supports_realtime_motion_stream(model_name: object) -> bool:
     return model_num >= _REALTIME_STREAM_MIN_MODEL
 
 
+def needs_reboot_on_motion_stop(model_name: object) -> bool:
+    """
+    True if this ring's model wedges when the motion stream is stopped normally.
+
+    R10/R11/R12 rings accept the ``A1 04 04`` RAW start and stream
+    accelerometer data, but the ``A1 02`` stop command (or any stop attempt)
+    leaves the ring in a wedged state: LEDs stuck on, BLE unconnectable
+    until charged. Field data (2026-12-13) confirms the stream works for
+    over a minute via ESPHome proxies, but stopping it bricks the ring.
+
+    For these models, the motion manager should send a reboot command
+    (``08 01``) instead of the normal stop frames. The reboot resets the
+    ring's state machine cleanly, avoiding the wedge.
+    """
+    name = model_name if isinstance(model_name, str) else ""
+    match = _MODEL_NUMBER_RE.match(name)
+    if match is None:
+        return False
+    model_num = int(match.group(1))
+    return model_num in _REALTIME_STREAM_EXCLUDE_MODELS
+
+
 # Minutes the touch listener holds the ring's link before switching itself off.
 # Same convention as CONF_WAVE_TIMEOUT, and the same cost: the listener does not
 # stream, so it is meant to be left on, but while it is on the ring's single

@@ -66,6 +66,7 @@ from .const import (
     MEASURE_SPO2,
     MOTION_STREAM_SILENCE_TIMEOUT_S,
     measurement_busy_message,
+    needs_reboot_on_motion_stop,
 )
 
 if TYPE_CHECKING:
@@ -2847,6 +2848,7 @@ class ColmiRingApiClient:
         self,
         hass: HomeAssistant,
         ring_address: str,
+        model_name: str | None = None,
         on_seen: Callable[[], None] | None = None,
         *,
         on_battery: Callable[[battery.BatteryInfo], None] | None = None,
@@ -2877,6 +2879,11 @@ class ColmiRingApiClient:
         # Fixed per client: the capability is a property of the model, so it
         # cannot change while the entry is set up.
         self._motion_stream_realtime = supports_realtime_motion
+        # R10/R11/R12 wedge hack: these rings accept the A1 04 04 RAW start
+        # and stream accelerometer data, but stopping the stream (via A1 02
+        # or 69 06 04) bricks the ring. For these models, skip the stop
+        # frames entirely and reboot immediately. See needs_reboot_on_motion_stop.
+        self._needs_reboot_on_stop = needs_reboot_on_motion_stop(model_name)
         # Experiment (per-entry option): send each poll group's commands as a
         # burst and await the replies together, instead of one serial
         # request/reply per command. See _RingConnection.pipeline_commands.
@@ -4293,6 +4300,13 @@ class ColmiRingApiClient:
           stop, so on this firmware silence confirms nothing and the stream
           ends with the reboot unconditionally.
 
+        - Firmware on R10/R11/R12 (``needs_reboot_on_motion_stop``) wedges
+          when the motion stream is stopped normally: field data (2026-12-13)
+          confirms the stream works for over a minute via ESPHome proxies,
+          but stopping it bricks the ring (LEDs stuck, BLE unconnectable
+          until charged). For these models, skip the stop frames entirely
+          and reboot immediately to reset the ring's state machine.
+
         A session that never delivered packets matches no fingerprint and
         earns no reboot. A link that died during the wait ends the question
         early: there is nothing left to confirm, or to reboot through. A
@@ -4307,6 +4321,19 @@ class ColmiRingApiClient:
         straight into the silence-or-reboot loop, which is what a
         25 Hz stream with a firmware-honoured stop needs anyway.
         """
+        # R10/R11/R12 hack: skip the stop frames entirely and reboot
+        # immediately. The normal A1 02 / 69 06 04 stops wedge these rings.
+        if self._needs_reboot_on_stop:
+            LOGGER.debug(
+                "Colmi ring %s model requires reboot on motion stop (R10/R11/R12"
+                " wedge hack); skipping stop frames",
+                self._ring_address,
+            )
+            if not conn.dead.is_set():
+                await asyncio.sleep(self._MOTION_STOP_SETTLE_S)
+                await self._reboot_to_end_stream(conn)
+            return
+
         await conn.stop_motion_stream(realtime=realtime)
         if tally.saw(motion.CMD_RAW_MODE, 0x05):
             # The 0xA1/5 echo: this firmware's silence is the one thing it
