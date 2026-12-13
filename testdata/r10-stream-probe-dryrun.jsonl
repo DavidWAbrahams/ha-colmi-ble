@@ -1,0 +1,5 @@
+{"t": 21.437000000005355, "phase": "baseline", "mark": "listening for unsolicited traffic"}
+{"t": 26.562000000005355, "phase": "baseline", "char": "6e400003-b5a3-f393-e0a9-e50e24dcca9e", "hex": "04000000000000000000000000000004", "cmd": 4, "type": 0}
+{"t": 28.452999999994063, "phase": "start", "mark": "69 0D start, duration 60s"}
+{"t": 28.812000000005355, "phase": "start", "char": "6e400003-b5a3-f393-e0a9-e50e24dcca9e", "hex": "690d0000000000000000000000000076", "cmd": 105, "type": 13}
+{"t": 43.45299999999406, "phase": "stop", "mark": "sending verified stop frame 69 06 04"}

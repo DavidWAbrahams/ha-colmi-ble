@@ -3941,37 +3941,31 @@ class ColmiRingApiClient:
 
     async def async_set_temperature_monitoring(self, enabled: bool) -> bool:
         """
-        Write the all-day temperature monitoring preference, then read it back.
+        Write the all-day temperature monitoring preference.
 
-        Mirrors the HRV path: the ring answers the ``3a 03 02`` write with the
-        preference frame itself, so the write doubles as the confirmation, and
-        the read after it is the check. Returns the state the ring reports.
+        The ring answers the ``3a 03 02`` write with the preference frame
+        itself (an echo), so we trust that as confirmation and skip the
+        read-back. The 5-minute reconcile poll will correct the cache if the
+        ring somehow ignored the write. Returns the state the ring reports
+        via the echo.
         """
         async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
-            echoed = await conn.set_temp_pref(enabled)
-            await asyncio.sleep(0.5)
-            try:
-                state = await conn.get_temp_pref()
-            except ColmiRingApiClientError:
-                state = echoed
+            state = await conn.set_temp_pref(enabled)
         self._temp_pref_cache = state
         return state
 
     async def async_set_spo2_monitoring(self, enabled: bool) -> bool:
         """
-        Write the all-day blood-oxygen monitoring preference, then read it back.
+        Write the all-day blood-oxygen monitoring preference.
 
-        Mirrors the HRV/temperature paths: the ring answers the 0x2C write with
-        the preference frame itself, so the write doubles as the confirmation,
-        and the read after it is the check. Returns the state the ring reports.
+        The ring answers the 0x2C write with the preference frame itself
+        (an echo), so we trust that as confirmation and skip the read-back.
+        The 5-minute reconcile poll will correct the cache if the ring
+        somehow ignored the write. Returns the state the ring reports via
+        the echo.
         """
         async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
-            echoed = await conn.set_spo2_pref(enabled)
-            await asyncio.sleep(0.5)
-            try:
-                state = await conn.get_spo2_pref()
-            except ColmiRingApiClientError:
-                state = echoed
+            state = await conn.set_spo2_pref(enabled)
         self._spo2_pref_cache = state
         return state
 
@@ -4072,38 +4066,31 @@ class ColmiRingApiClient:
 
     async def async_set_hrv_monitoring(self, enabled: bool) -> bool:
         """
-        Write the all-day HRV monitoring preference, then read it back.
+        Write the all-day HRV monitoring preference.
 
-        Unlike the fire-and-forget 0x16 write, the ring answers the 0x38 write
-        with the preference frame itself, so the write doubles as the
-        confirmation; the read after it is the belt-and-braces check the HR
-        logging path also uses. Returns the state the ring reports.
+        The ring answers the 0x38 write with the preference frame itself
+        (an echo), so we trust that as confirmation and skip the read-back.
+        The 5-minute reconcile poll will correct the cache if the ring
+        somehow ignored the write. Returns the state the ring reports via
+        the echo.
         """
         async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
-            echoed = await conn.set_hrv_pref(enabled)
-            await asyncio.sleep(0.5)
-            try:
-                state = await conn.get_hrv_pref()
-            except ColmiRingApiClientError:
-                state = echoed
+            state = await conn.set_hrv_pref(enabled)
         self._hrv_pref_cache = state
         return state
 
     async def async_set_stress_monitoring(self, enabled: bool) -> bool:
         """
-        Write the all-day stress monitoring preference, then read it back.
+        Write the all-day stress monitoring preference.
 
-        Same pattern as HRV/temperature/SpO2: the 0x36 write is echoed by the
-        ring, and the read after it confirms the new state. Returns the state
-        the ring reports.
+        The ring answers the 0x36 write with the preference frame itself
+        (an echo), so we trust that as confirmation and skip the read-back.
+        The 5-minute reconcile poll will correct the cache if the ring
+        somehow ignored the write. Returns the state the ring reports via
+        the echo.
         """
         async with self._link.acquire("settings", USER_LOCK_WAIT_S) as conn:
-            echoed = await conn.set_stress_pref(enabled)
-            await asyncio.sleep(0.5)
-            try:
-                state = await conn.get_stress_pref()
-            except ColmiRingApiClientError:
-                state = echoed
+            state = await conn.set_stress_pref(enabled)
         self._stress_pref_cache = state
         return state
 
