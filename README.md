@@ -27,7 +27,7 @@ bluetooth_proxy:
 
 # Ring buying advice
 
-Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assistant automation user or want temperature. The R09/R10 sit in between (upgraded sensors like the R08, but no physical button).
+Get a Colmi R02 or R03 if you are price sensitive, or R08 if you are a Home Assistant automation user or want temperature.
 
 | Model             | Base Sensors (HR, HRV, SpO2) | Skin Temp Sensor | Accelerometer | Special Feature                     | Comments                                                             |
 | :---------------- | :--------------------------: | :--------------: | :------------ | :---------------------------------- | :------------------------------------------------------------------- |
@@ -35,8 +35,8 @@ Get a Colmi R02 or R03 if you are price sensitive, R08 if you are a Home Assista
 | R06               |              ✅              |        ❌        | 1hz           | High water resistance for swimmers  | Bigger shell, less comfortable                                       |
 | R08               |              ✅              |        ✅        | 25hz          | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation.                     |
 | R09               |              ✅              |        ✅        | 25hz          | Concave shape                       | I personally dislike the concave shape.                              |
-| R10               |              ✅              |   ❓ (Unclear)   | 25hz?         | None (Assumed)                      | Supposedly identical to R09. Untested.                               |
-| R12               |              ✅              |        ❓        | 25hz?         | Small LCD screen                    | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
+| R10               |              ✅              |        ✅        | ❌ freezes     | None (Assumed)                      | Supposedly identical to R09. Untested.                               |
+| R12               |              ✅              |        ✅        | ❌ freezes     | Small LCD screen                    | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
 | Yucheng R20/88/90 |              ✅              |        ✅        | ❌            | No gestures!                        | minimal support incase you get shipped a clone                       |
 
 Be VERY careful which listing you buy on AliExpress. Many listings are clones with poorly translated apps and no 3rd party support. Do not trust the model number alone. You want a listing that either explicitly says Colmi brand, or mentions the QRing app. (Check the user manual PDF. It will have a QR code for the app.) This integration is compatible with QRing, not JRing/RWFit clones. It MINIMALLY supports some SmartHealth clones.
