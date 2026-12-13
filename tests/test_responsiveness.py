@@ -312,7 +312,11 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
     client._hrv_pref_cache = None
     client._temp_pref_cache = None
     client._spo2_pref_cache = None
+    client._stress_pref_cache = None
     client._config_read_at = None
+    # Cached capability bitmap: None means "never read", so the first poll
+    # fetches it via set_time; subsequent polls reuse the cache.
+    client._capability_cache = None
 
     client._link = _link_for(conn)
     return client
@@ -356,6 +360,10 @@ def test_fast_poll_skips_history_groups() -> None:
     # Group 1 + 2 quick commands ran...
     assert "battery" in conn.commands
     assert "steps" in conn.commands
+    # set_time only runs on the first poll (to fetch the capability bitmap);
+    # subsequent polls use the cached bitmap and skip it. In this test the
+    # client is freshly created, so _capability_cache is None and set_time
+    # should have run.
     assert "set_time" in conn.commands
     assert "hr_log" in conn.commands
     # ...and the history reads did not.

@@ -2963,6 +2963,10 @@ class ColmiRingApiClient:
         # this client performs (which refreshes the caches above), so polling
         # them every cycle spends ~10 s each on state that cannot have moved.
         self._config_read_at: float | None = None
+        # Cached capability bitmap from the set-time reply (0x01). The ring's
+        # capabilities are a firmware property and never change, so we query
+        # this once and cache it forever. None while never answered.
+        self._capability_cache: dict[str, Any] | None = None
         # The ``3B 02`` enable the most recent touch session armed with, as
         # ``(app_type, sleep_minutes)``, or None if none ever went out. The
         # watchdog may need to re-send that same frame after the ring's own
@@ -3117,11 +3121,19 @@ class ColmiRingApiClient:
                 reqs: list[tuple[bytearray, int]] = [
                     (battery.BATTERY_PACKET, battery.CMD_BATTERY),
                     (steps.read_steps_packet(0), steps.CMD_GET_STEP_SOMEDAY),
-                    (
-                        set_time_mod.set_time_packet(date_utils.now()),
-                        set_time_mod.CMD_SET_TIME,
-                    ),
                 ]
+                # Set-time doubles as the capability bitmap query. Only send
+                # it when we don't have a cached capability dict yet; once we
+                # do, the ring's capabilities are a firmware property that
+                # never changes, so we skip the command on every subsequent
+                # poll and reuse the cache.
+                if self._capability_cache is None:
+                    reqs.append(
+                        (
+                            set_time_mod.set_time_packet(date_utils.now()),
+                            set_time_mod.CMD_SET_TIME,
+                        )
+                    )
                 if reconcile_config:
                     reqs.insert(
                         0,
@@ -3161,7 +3173,13 @@ class ColmiRingApiClient:
                     battery_level = battery_info.battery_level
                     battery_charging = battery_info.charging
                 sport = res.get(steps.CMD_GET_STEP_SOMEDAY)
-                caps = res.get(set_time_mod.CMD_SET_TIME)
+                # Use cached capability bitmap if available; otherwise take
+                # the fresh reply and cache it for all subsequent polls.
+                caps = self._capability_cache
+                if caps is None:
+                    caps = res.get(set_time_mod.CMD_SET_TIME)
+                    if isinstance(caps, dict):
+                        self._capability_cache = caps
                 if isinstance(sport, list):
                     steps_total = sum(d.steps for d in sport)
                     distance_total = sum(d.distance for d in sport)
@@ -3237,7 +3255,16 @@ class ColmiRingApiClient:
                 # and we request "today" in UTC. Sync first so the day we ask
                 # for matches the day the ring logs to; the reply doubles as
                 # the capability bitmap gating the history groups below.
-                caps = await conn.set_time(date_utils.now())
+                # Use cached capability bitmap if available; otherwise take
+                # the fresh reply and cache it for all subsequent polls.
+                if self._capability_cache is not None:
+                    caps = self._capability_cache
+                    # Still sync the clock, but ignore the capability reply.
+                    await conn.set_time(date_utils.now())
+                else:
+                    caps = await conn.set_time(date_utils.now())
+                    if isinstance(caps, dict):
+                        self._capability_cache = caps
             if isinstance(caps, dict) and isinstance(caps.get("mSupportHrv"), bool):
                 supports_hrv = caps["mSupportHrv"]
             if isinstance(caps, dict) and isinstance(
