@@ -21,6 +21,7 @@ from .api import (
 from .const import (
     CONF_BACKFILL_ON_RECONNECT,
     CONF_DEVICE_FAMILY,
+    CONF_ENABLE_R10_MOTION_STREAM,
     CONF_GESTURE_HOLD_CHOP_S,
     CONF_GESTURE_HOLD_FLIP_S,
     CONF_GESTURE_HOLD_RAISED_S,
@@ -549,6 +550,12 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                         CONF_MOTION_LOG_SAMPLES,
                         default=self.config_entry.options.get(
                             CONF_MOTION_LOG_SAMPLES, False
+                        ),
+                    ): selector.BooleanSelector(),
+                    vol.Optional(
+                        CONF_ENABLE_R10_MOTION_STREAM,
+                        default=self.config_entry.options.get(
+                            CONF_ENABLE_R10_MOTION_STREAM, False
                         ),
                     ): selector.BooleanSelector(),
                 }

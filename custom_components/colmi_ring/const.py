@@ -252,6 +252,14 @@ DEFAULT_GESTURE_HOLD_CHOP_S = 2.0
 CONF_MOTION_STREAM_TIMEOUT = "motion_stream_timeout"
 DEFAULT_MOTION_STREAM_TIMEOUT = 15
 
+# Debug opt-in for R10/R11/R12 motion streaming. These rings accept the A1 04 04
+# RAW start and stream accelerometer data, but stopping the stream (via A1 02,
+# 69 06 04, HR session, or timed raw stream) wedges the ring: LEDs stuck, BLE
+# unconnectable until charged. Field data (2026-12-13) confirms this across
+# multiple protocol variants. The motion stream switch is NOT created for these
+# models by default; this option must be explicitly enabled to expose it.
+CONF_ENABLE_R10_MOTION_STREAM = "enable_r10_motion_stream"
+
 # Minutes the wave listener holds the ring's link before switching itself off.
 # Its own option because the cost is different in kind: the wave listener does
 # not stream, so it is meant to be left on, but while it is on the ring's single

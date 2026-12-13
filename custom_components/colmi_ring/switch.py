@@ -110,14 +110,34 @@ async def async_setup_entry(
     Both motion switches are offered to every Colmi setup: neither needs an
     opt-in option, and each only costs battery while it is actually on. Yucheng
     rings have no motion manager, so they get neither switch.
+
+    R10/R11/R12 rings wedge when the motion stream is stopped (field data
+    2026-12-13), so the motion stream switch is NOT created for these models
+    unless the user explicitly enables the debug opt-in option
+    ``enable_r10_motion_stream``.
     """
+    from .const import CONF_ENABLE_R10_MOTION_STREAM, needs_reboot_on_motion_stop
+    from .ring_identity import ring_model_name
+
     motion = entry.runtime_data.motion
     if motion is None:  # pragma: no cover - setup order guard
         LOGGER.debug("Colmi ring switches have no motion manager")
         return
+
+    model_name = ring_model_name(hass, entry)
+    # R10/R11/R12 wedge on motion stop; only expose the switch if user opted in.
+    skip_motion_stream = needs_reboot_on_motion_stop(model_name) and not bool(
+        entry.options.get(CONF_ENABLE_R10_MOTION_STREAM, False)
+    )
+
     entities: list[ColmiRingEntity] = [
         ColmiRingWaveDetectionSwitch(coordinator=entry.runtime_data.coordinator),
-        ColmiRingMotionStreamSwitch(coordinator=entry.runtime_data.coordinator),
+    ]
+    if not skip_motion_stream:
+        entities.append(
+            ColmiRingMotionStreamSwitch(coordinator=entry.runtime_data.coordinator)
+        )
+    entities.extend([
         ColmiRingHrMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
         # Registered for every Colmi-family ring like the HR switch, but
         # self-grades to unavailable on rings whose capability bit rules out
@@ -133,7 +153,7 @@ async def async_setup_entry(
         # unless the ring answered the 0x2C capability/preference query, which
         # only rings with the blood-oxygen capability do.
         ColmiRingSpo2MonitoringSwitch(coordinator=entry.runtime_data.coordinator),
-    ]
+    ])
     # The touch switch follows the manager rather than the model name, so there
     # is one source for "this ring has a touch surface" (see __init__).
     if entry.runtime_data.touch is not None:

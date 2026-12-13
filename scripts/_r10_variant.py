@@ -77,7 +77,19 @@ async def send(client: BleakClient, rx_char, packet: bytearray, label: str) -> N
 
 async def run(args: argparse.Namespace) -> int:
     # Build the start frame variant.
-    if args.realtime_13:
+    if args.timed_terminator:
+        # Timed terminator experiment: stream A1 04 04 for 10s, then send 69 0D with 2s timeout
+        # to implicitly kill the motion stream, then 69 06 04 to stop the timed stream.
+        start_packet = make_packet(0xA1, bytearray([0x04, 0x04]))
+        stop_packet = None  # We won't send a normal stop; we'll use the timed terminator instead.
+        variant = "Timed terminator experiment (A1 04 04 -> 69 0D 02 00 -> 69 06 04)"
+    elif args.hr_terminator:
+        # HR terminator experiment: start A1 04 04 motion, then start HR session (69 01 01)
+        # to implicitly kill the motion stream, then stop HR (6A 01 00 00).
+        start_packet = make_packet(0xA1, bytearray([0x04, 0x04]))
+        stop_packet = None  # We won't send a normal stop; we'll use the HR terminator instead.
+        variant = "HR terminator experiment (A1 04 04 -> 69 01 01 -> 6A 01 00 00)"
+    elif args.realtime_13:
         # ring0 protocol.md verified R09 approach: 69 0D <duration u16 LE>, stop 69 06 04.
         duration = 120  # 120 seconds as verified on R09
         start_packet = make_packet(0x69, bytearray([0x0D, duration & 0xFF, (duration >> 8) & 0xFF]))
@@ -174,7 +186,135 @@ async def run(args: argparse.Namespace) -> int:
         # HR log settings: 0x16, set logging off (this is more complex, skip for now)
         print("  .. monitors disabled (HR log settings not modified)")
 
-    if args.poll:
+    if args.timed_terminator:
+        # Timed terminator experiment: stream A1 04 04 for 10s, then send 69 0D with 2s timeout
+        # to implicitly kill the motion stream, then 69 06 04 to stop the timed stream.
+        print(f"\n--- Timed terminator experiment: stream 10s, then 69 0D 02 00 -> 69 06 04 ---")
+        await send(client, rx_char, start_packet, "motion start (A1 04 04)")
+        print(f"  .. streaming for 10s")
+        await asyncio.sleep(10.0)
+
+        # Send 69 0D with 2s timeout to implicitly kill the motion stream.
+        print("\n--- Sending timed raw stream (69 0D 02 00) to terminate motion stream ---")
+        timed_start = make_packet(0x69, bytearray([0x0D, 0x02, 0x00]))  # 2 seconds
+        try:
+            await send(client, rx_char, timed_start, "timed start (2s)")
+            print("  .. timed stream started")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! timed start failed: {exc}")
+        await asyncio.sleep(3.0)  # Wait for the 2s timeout to expire
+
+        # Stop the timed stream with 69 06 04.
+        print("\n--- Stopping timed stream (69 06 04) ---")
+        timed_stop = make_packet(0x69, bytearray([0x06, 0x04]))
+        try:
+            await send(client, rx_char, timed_stop, "timed stop")
+            print("  .. timed stream stopped")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! timed stop failed: {exc}")
+        await asyncio.sleep(2.0)
+
+        # Check if ring is healthy by trying a battery read.
+        print("\n--- Checking ring health (battery read 03 00) ---")
+        battery_read = make_packet(0x03)
+        try:
+            await send(client, rx_char, battery_read, "battery read")
+            print("  .. battery read sent, listening 3s for reply")
+            await asyncio.sleep(3.0)
+            print("  .. ring appears RESPONSIVE (no exception on write)")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! battery read failed: {exc}")
+            print("  .. ring appears WEDGED")
+
+        # Disconnect.
+        print("\n--- Disconnecting ---")
+        try:
+            await client.disconnect()
+            print("  .. disconnected")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! disconnect failed: {exc}")
+
+        # Summary.
+        print("\n=== Summary ===")
+        print(f"  Variant: {variant}")
+        print(f"  Total packets received: {len(packets)}")
+        accel = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03]
+        print(f"  A1 03 accelerometer packets: {len(accel)}")
+        if accel:
+            print("  *** MOTION STREAM DATA RECEIVED BEFORE TERMINATOR ***")
+        print("\nIf the ring is responsive after the timed terminator sequence,")
+        print("this proves we can gracefully end the motion stream without reboot.")
+
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    elif args.hr_terminator:
+        # HR terminator experiment: stream for 10s, then start HR session to kill motion,
+        # then stop HR session, then check if ring is healthy.
+        print(f"\n--- HR terminator experiment: stream 10s, then 69 01 01 -> 6A 01 00 00 ---")
+        await send(client, rx_char, start_packet, "motion start (A1 04 04)")
+        print(f"  .. streaming for 10s")
+        await asyncio.sleep(10.0)
+
+        # Start HR real-time session to implicitly kill the motion stream.
+        print("\n--- Starting HR real-time session (69 01 01) to terminate motion stream ---")
+        hr_start = make_packet(0x69, bytearray([0x01, 0x01]))
+        try:
+            await send(client, rx_char, hr_start, "HR start")
+            print("  .. HR session started")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! HR start failed: {exc}")
+        await asyncio.sleep(2.0)
+
+        # Stop HR session.
+        print("\n--- Stopping HR real-time session (6A 01 00 00) ---")
+        hr_stop = make_packet(0x6A, bytearray([0x01, 0x00, 0x00]))
+        try:
+            await send(client, rx_char, hr_stop, "HR stop")
+            print("  .. HR session stopped")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! HR stop failed: {exc}")
+        await asyncio.sleep(2.0)
+
+        # Check if ring is healthy by trying a battery read.
+        print("\n--- Checking ring health (battery read 03 00) ---")
+        battery_read = make_packet(0x03)
+        try:
+            await send(client, rx_char, battery_read, "battery read")
+            print("  .. battery read sent, listening 3s for reply")
+            await asyncio.sleep(3.0)
+            print("  .. ring appears RESPONSIVE (no exception on write)")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! battery read failed: {exc}")
+            print("  .. ring appears WEDGED")
+
+        # Disconnect.
+        print("\n--- Disconnecting ---")
+        try:
+            await client.disconnect()
+            print("  .. disconnected")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  !! disconnect failed: {exc}")
+
+        # Summary.
+        print("\n=== Summary ===")
+        print(f"  Variant: {variant}")
+        print(f"  Total packets received: {len(packets)}")
+        accel = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03]
+        print(f"  A1 03 accelerometer packets: {len(accel)}")
+        if accel:
+            print("  *** MOTION STREAM DATA RECEIVED BEFORE TERMINATOR ***")
+        print("\nIf the ring is responsive after the HR terminator sequence,")
+        print("this proves we can gracefully end the motion stream without reboot.")
+
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+    elif args.poll:
         # Poll-based mode: send A1 03 repeatedly at ~8 Hz, no start/stop.
         print(f"\n--- Polling A1 03 at ~8 Hz for {args.listen_s:.0f}s ({variant}) ---")
         poll_interval = 0.125  # 8 Hz
@@ -366,6 +506,8 @@ def main() -> int:
     parser.add_argument("--disable-monitors", action="store_true", help="disable HR/HRV/temp/SpO2 monitoring before starting stream (test hypothesis: periodic sensors conflict with accel stream)")
     parser.add_argument("--short-session", type=float, default=0.0, help="stream for N seconds then stop+disconnect+reconnect to test wedge (0 = disabled)")
     parser.add_argument("--realtime-13", action="store_true", help="use 69 0D <duration> timed raw stream (ring0 protocol.md verified on R09): start 69 0D 78 00 (120s), stop 69 06 04")
+    parser.add_argument("--hr-terminator", action="store_true", help="after motion streaming, start HR real-time session (69 01 01) to implicitly kill motion stream, then stop HR (6A 01 00 00)")
+    parser.add_argument("--timed-terminator", action="store_true", help="after motion streaming, send 69 0D with 2s timeout to implicitly kill motion stream, then 69 06 04 to stop the timed stream")
     parser.add_argument("--capture", default="testdata/r10-variant.jsonl")
     args = parser.parse_args()
     if args.be:
