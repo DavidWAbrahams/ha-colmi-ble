@@ -199,7 +199,7 @@ CONF_PIPELINE_POLL = "pipeline_poll"
 LEGACY_BUS_EVENT_TYPES = frozenset({"colmi_ring_touch", "colmi_ring_gesture"})
 LEGACY_TRIGGERS_ISSUE_ID = "legacy_bus_event_triggers"
 LEGACY_TRIGGERS_LEARN_MORE_URL = (
-    "https://github.com/DavidWAbrahams/ha-colmi-ble#migrating-to-040"
+    "https://github.com/DavidWAbrahams/ha-colmi-ble/releases/tag/v0.8.0"
 )
 
 # The two sessions refuse each other with these (see MotionManager): RAW mode

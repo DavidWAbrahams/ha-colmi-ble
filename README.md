@@ -94,24 +94,6 @@ Home Assistant button standard, so it fires `single_press` and `multi_press` (th
 carrying a `press_count` attribute) and works with the unified **Button pressed** trigger and
 its Number of presses option. The swipe entities fire `swipe_up` / `swipe_down`.
 
-# Migrating to 0.4.0
-
-Version 0.4.0 adopted Home Assistant's standard button event types and **removed the old
-`colmi_ring_touch` and `colmi_ring_gesture` bus events**. Automations that still reference
-them will not error, but they will silently stop triggering. After updating, the integration
-raises a repair issue (Settings → Devices & Services → Repairs) naming any affected
-automations.
-
-Migrate each trigger to the matching event entity:
-
-| Old trigger                                                       | New trigger                                                     |
-| ----------------------------------------------------------------- | --------------------------------------------------------------- |
-| `event_type: colmi_ring_touch` + `gesture: tap`                   | Tap entity: `single_press` / `multi_press` (or Button pressed)  |
-| `event_type: colmi_ring_touch` + `gesture: swipe_up` / `swipe_down` | `swipe_up` / `swipe_down` on the swipe entity                 |
-| `event_type: colmi_ring_gesture` + `gesture: <key>`               | `<key>` on the gesture entity (`wave`, `hand_still`, ...)       |
-
-Also note the event-data field `tap_count` is now `press_count`.
-
 ## Raw accelerometer data
 
 While the `Motion Stream` switch is on, the ring's accelerometer readings are also published as
