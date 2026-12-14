@@ -44,7 +44,7 @@
                     "enable_r10_motion_stream": "Motion stream for R10/R11/R12 (KNOWN TO FREEZE RING)",
                     "touch_timeout": "Touch control timeout minutes, to save battery (0 = unlimited)",
                     "touch_sleep_minutes": "How long the ring's touch surface stays awake between touches (minutes)",
-                    "touch_multi_tap_window": "Multi-tap: seconds between taps that still count as one gesture (the Tap event fires once, with tap_count set); 0 fires every tap immediately as a single tap"
+                    "touch_multi_tap_window": "Multi-press: seconds between presses that still count as one gesture (the event fires once with press_count set to the number of presses); 0 fires every press immediately as a single press"
                 }
             }
         }

@@ -52,7 +52,6 @@ from .const import (
     MULTI_TAP_WINDOW_MAX,
     MULTI_TAP_WINDOW_MIN,
     STREAM_BUSY_MESSAGE,
-    TOUCH_EVENT_TYPE,
     TOUCH_SLEEP_MINUTES_MAX,
     TOUCH_SLEEP_MINUTES_MIN,
 )
@@ -100,11 +99,13 @@ class TouchManager:
         # a retry-looped reopen should not spam the warning.
         self._warned_unverified = False
 
-        # Tap-chain coalescing. The ring reports every press as its own HID
-        # report and cannot tell a double tap from two single taps, so the
-        # chain lives here: the first tap parks the report and starts a window,
-        # each further tap restarts the window, and only an expired window
-        # announces the chain - as one tap event carrying ``tap_count``.
+        # Press-chain coalescing. The ring reports every press as its own HID
+        # report and cannot tell a double press from two single presses, so the
+        # chain lives here: the first press parks the report and starts a
+        # window, each further press restarts the window, and only an expired
+        # window announces the chain - one press announces as a single press,
+        # two or more as a multi press carrying ``press_count`` (the standard
+        # ATTR_PRESS_COUNT attribute).
         self._pending_tap: r08.TouchEvent | None = None
         self._pending_tap_count = 0
         self._tap_timer: Callable[[], None] | None = None
@@ -161,13 +162,13 @@ class TouchManager:
 
     def _multi_tap_window(self) -> float:
         """
-        Seconds a tap chain stays open after each tap; 0 means never chain.
+        Seconds a press chain stays open after each press; 0 means never chain.
 
-        Read per tap rather than cached, like the auto-off timeout: it is a
+        Read per press rather than cached, like the auto-off timeout: it is a
         cheap options lookup, and 0 deliberately disables coalescing so every
-        press fires as its own single-tap event, as this manager did before
-        multi-taps existed. Clamped because a window long enough to feel like
-        lag would just make single taps look broken.
+        press fires as its own single-press event, as this manager did before
+        multi-press counting existed. Clamped because a window long enough to
+        feel like lag would just make single presses look broken.
         """
         raw = self._entry.options.get(
             CONF_TOUCH_MULTI_TAP_WINDOW, DEFAULT_TOUCH_MULTI_TAP_WINDOW
@@ -383,10 +384,10 @@ class TouchManager:
         if not event.gestures:
             self._log_unnamed_usages(event)
             return
-        # A report whose only gesture is a tap joins (or opens) the tap chain
+        # A report whose only gesture is a tap joins (or opens) the press chain
         # instead of announcing at once; anything else - a swipe, or a combo
         # report no chain interpretation could honestly claim - is not part of
-        # a tap chain, so whatever chain is open belongs to an earlier action
+        # a press chain, so whatever chain is open belongs to an earlier action
         # and is announced first to keep the events in order.
         if self._multi_tap_window() > 0 and event.gestures == frozenset(
             {r08.GESTURE_TAP}
@@ -429,12 +430,15 @@ class TouchManager:
 
     def _flush_pending_tap(self) -> None:
         """
-        Announce the open tap chain, if any, as one tap event with ``tap_count``.
+        Announce the open press chain, if any, with its ``press_count``.
 
         The report carried by the chain is the last one held (identical to the
-        others for tap purposes), re-stamped with the chain's length; a chain
-        of one is announced untouched, so a lone tap keeps the exact event data
-        it always had except for the always-present ``tap_count: 1``.
+        others for press purposes), re-stamped with the chain's length. The
+        count follows the Home Assistant button standard: a chain of one is a
+        single press (``press_count: 1``), announced untouched; a chain of two
+        or more is a multi press, and ``press_count`` carries how many, which
+        is the ``ATTR_PRESS_COUNT`` attribute of the standard ``MULTI_PRESS``
+        event type.
         """
         self._cancel_tap_timer()
         event, count = self._pending_tap, self._pending_tap_count
@@ -442,7 +446,7 @@ class TouchManager:
         if event is None:
             return
         if count > 1:
-            event = replace(event, tap_count=count)
+            event = replace(event, press_count=count)
         self._announce(event)
 
     def _cancel_tap_timer(self) -> None:
@@ -463,19 +467,13 @@ class TouchManager:
         )
 
     def _announce(self, event: r08.TouchEvent) -> None:
-        """Put one touch report on the bus and hand it to the event entities."""
+        """Hand one touch report to the event entities."""
         LOGGER.debug(
             "Colmi ring touch: %s x%s (usages %s, %s)",
             ", ".join(sorted(event.gestures)),
-            event.tap_count,
+            event.press_count,
             ", ".join(sorted(event.usages)),
             f"0x{event.raw:06X}",
-        )
-        # Fired here rather than from an entity so it works even if the event
-        # entities are disabled, and so one automation trigger sees every touch.
-        self._hass.bus.async_fire(
-            TOUCH_EVENT_TYPE,
-            {**event.as_event_data(), "entry_id": self._entry.entry_id},
         )
         for listener in list(self._event_listeners):
             try:

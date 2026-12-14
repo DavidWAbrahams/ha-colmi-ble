@@ -19,7 +19,6 @@ from .api import (
     ColmiRingApiClientError,
 )
 from .const import (
-    CONF_BACKFILL_ON_RECONNECT,
     CONF_DEVICE_FAMILY,
     CONF_ENABLE_R10_MOTION_STREAM,
     CONF_GESTURE_HOLD_CHOP_S,

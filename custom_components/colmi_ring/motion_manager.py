@@ -63,7 +63,6 @@ from .const import (
     DEFAULT_VERTICAL_FLAT_DEG,
     DEFAULT_VERTICAL_UPRIGHT_DEG,
     DEFAULT_WAVE_TIMEOUT,
-    GESTURE_EVENT_TYPE,
     LOGGER,
     STREAM_BUSY_MESSAGE,
     TOUCH_BUSY_MESSAGE,
@@ -922,19 +921,13 @@ class MotionManager:
             self._schedule_stream_auto_off()
 
     def _announce(self, event: GestureEvent) -> None:
-        """Put one gesture on the bus and hand it to the event entities."""
+        """Hand one gesture to the event entities."""
         LOGGER.debug(
             "Colmi ring gesture: %s (%s, held %.1f s, angle %.0f deg)",
             event.gesture,
             event.source,
             event.hold_s,
             event.angle_deg,
-        )
-        # Fired here rather than from an entity so it works even if the event
-        # entities are disabled, and so one automation trigger sees every gesture.
-        self._hass.bus.async_fire(
-            GESTURE_EVENT_TYPE,
-            {**event.as_event_data(), "entry_id": self._entry.entry_id},
         )
         for listener in list(self._event_listeners):
             try:

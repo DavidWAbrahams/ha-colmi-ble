@@ -114,6 +114,38 @@ _storage_mod = types.ModuleType("homeassistant.helpers.storage")
 _storage_mod.Store = Store
 sys.modules["homeassistant.helpers.storage"] = _storage_mod
 
+# Real string constants for the button event standard, so tests can assert on
+# the exact event types and attribute names Home Assistant 2026.12 defines
+# (the auto-dummy stubs would hand back dummy objects instead of the strings
+# the standard names).
+_event_mod = types.ModuleType("homeassistant.components.event")
+
+
+class _ButtonEventTypeStub:
+    """Stand-in for HA's ``ButtonEventType`` StrEnum."""
+
+    PRESS_START = "press_start"
+    PRESS_END = "press_end"
+    LONG_PRESS_START = "long_press_start"
+    LONG_PRESS_END = "long_press_end"
+    SINGLE_PRESS = "single_press"
+    MULTI_PRESS = "multi_press"
+    MULTI_PRESS_ONGOING = "multi_press_ongoing"
+    MULTI_PRESS_END = "multi_press_end"
+
+
+class _EventDeviceClassStub:
+    """Stand-in for HA's ``EventDeviceClass`` StrEnum."""
+
+    BUTTON = "button"
+
+
+_event_mod.ButtonEventType = _ButtonEventTypeStub
+_event_mod.EventDeviceClass = _EventDeviceClassStub
+_event_mod.ATTR_PRESS_COUNT = "press_count"
+_event_mod.ATTR_MULTI_PRESS_COUNT = "multi_press_count"
+sys.modules["homeassistant.components.event"] = _event_mod
+
 # Zoneinfo-backed ``homeassistant.util.dt`` so DST math under test is genuine.
 # DEFAULT_TIME_ZONE is a ZoneInfo, as in real HA, making fold resolution real.
 _dt_mod = types.ModuleType("homeassistant.util.dt")

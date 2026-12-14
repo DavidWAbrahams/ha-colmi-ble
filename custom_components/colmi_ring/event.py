@@ -1,8 +1,7 @@
 """
 Event platform for colmi_ring: the detected gestures.
 
-Each gesture is one event entity, and every gesture also fires the same Home
-Assistant event type, so an automation can trigger on either::
+Each gesture is one event entity, triggered on by its own event type::
 
     trigger:
       - platform: event
@@ -10,12 +9,12 @@ Assistant event type, so an automation can trigger on either::
         event_data:
           gesture: wave
 
-Five gestures are offered. The wave is reported by the ring's own detector
-while the Wave Detection switch holds the link; the event data's ``source``
-field says so via ``ring``. The stillness, flip, raised-hand and chop gestures
-are derived here from the RAW accelerometer stream while the Motion Stream
-switch is on (``source`` = ``stream``): all are pose gestures, held for
-seconds rather than flicked, so they survive the stock firmware's
+Five motion gestures are offered. The wave is reported by the ring's own
+detector while the Wave Detection switch holds the link; the event data's
+``source`` field says so via ``ring``. The stillness, flip, raised-hand and
+chop gestures are derived here from the RAW accelerometer stream while the
+Motion Stream switch is on (``source`` = ``stream``): all are pose gestures,
+held for seconds rather than flicked, so they survive the stock firmware's
 one-sample-per-second rate.
 
 The entities are created whenever the motion manager exists: a user who only
@@ -23,17 +22,26 @@ ever turns on Wave Detection still needs something to trigger on, and vice
 versa.
 
 Tap and the two swipes are a separate, R08-only set (see the Touch Control
-switch and ``TouchManager``): a different sensor, a different firmware path, and
-a different event type, so they get their own descriptions, their own entity
-class and their own gate. The swipe directions are measured, not guessed: the
-mapping lives in ``r08.USAGE_GESTURES``, settled by a labelled on-device test.
+switch and ``TouchManager``): a different sensor, a different firmware path.
+The tap entity follows the Home Assistant button standard - BUTTON device
+class, ``SINGLE_PRESS``/``MULTI_PRESS`` event types and the ``press_count``
+attribute - so the unified "Button pressed" trigger works on it; the swipes
+stay gesture-named events, since a swipe is not a press. The swipe directions
+are measured, not guessed: the mapping lives in ``r08.USAGE_GESTURES``,
+settled by a labelled on-device test.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from homeassistant.components.event import EventEntity, EventEntityDescription
+from homeassistant.components.event import (
+    ATTR_PRESS_COUNT,
+    ButtonEventType,
+    EventDeviceClass,
+    EventEntity,
+    EventEntityDescription,
+)
 from homeassistant.core import callback
 
 from .colmi_codec.r08 import (
@@ -102,10 +110,14 @@ ENTITY_DESCRIPTIONS = (
 )
 
 # Touch gestures, for the ring's capacitive surface rather than its
-# accelerometer. Same key convention as above: the key is both the unique-id
-# suffix and the ``gesture`` value in the event data. The icons here are all
-# old enough to be in the Material Design Icons set this HA version ships
-# (unlike the mdi:hand-waving note above).
+# accelerometer. The tap reports presses, so its entity carries the standard
+# button event types (``SINGLE_PRESS`` and ``MULTI_PRESS`` with its
+# ``press_count`` attribute) and the BUTTON device class, which is what the
+# unified "Button pressed" trigger and the Number of presses option key off.
+# The swipes stay gesture-named events: a swipe is not a press, and no
+# standard type describes one. The icons here are all old enough to be in the
+# Material Design Icons set this HA version ships (unlike the mdi:hand-waving
+# note above).
 TOUCH_ENTITY_DESCRIPTIONS = (
     EventEntityDescription(
         key=GESTURE_TAP,
@@ -123,6 +135,14 @@ TOUCH_ENTITY_DESCRIPTIONS = (
         icon="mdi:gesture-swipe-down",
     ),
 )
+
+# Standard button event types for the tap entity. SINGLE_PRESS first: Home
+# Assistant expects MULTI_PRESS to follow it, and the trigger prefers the
+# gesture types over the physical ones when counting.
+_TAP_EVENT_TYPES = [
+    ButtonEventType.SINGLE_PRESS,
+    ButtonEventType.MULTI_PRESS,
+]
 
 
 async def async_setup_entry(
@@ -168,10 +188,10 @@ class ColmiRingGestureEvent(ColmiRingEntity, EventEntity):
     Fires when this gesture is reported by the ring.
 
     The entity's own event is named after the gesture, so it can be used as a
-    per-gesture automation trigger. The integration *also* fires the
-    ``colmi_ring_gesture`` event on the bus (see ``MotionManager._announce``)
-    with the same data, which catches every gesture with one trigger and does
-    not depend on how the event component names its generated events.
+    per-gesture automation trigger. There is no standard event type for
+    accelerometer poses, so the gesture key is both the unique-id suffix and
+    the event type - the accepted pattern where the standard has nothing to
+    offer.
     """
 
     _attr_has_entity_name = True
@@ -221,10 +241,16 @@ class ColmiRingTouchEvent(ColmiRingEntity, EventEntity):
 
     Mirrors :class:`ColmiRingGestureEvent` with one difference in the matching:
     a touch report is a bitmap, so one report can legitimately carry more than
-    one gesture, and every entity whose bit is set fires. The integration also
-    fires ``colmi_ring_touch`` on the bus (see ``TouchManager._announce``) with
-    the same data, which catches every touch with one trigger and does not
-    depend on how the event component names its generated events.
+    one gesture, and every entity whose bit is set fires.
+
+    The tap entity speaks the standard button vocabulary: it carries the
+    BUTTON device class and the ``SINGLE_PRESS``/``MULTI_PRESS`` event types,
+    so the unified "Button pressed" trigger (including its Number of presses
+    option) works on it. The ring cannot count presses itself - it reports
+    every press as its own HID report - so the counting is done by
+    ``TouchManager``'s chain, and the chain's length rides out as the standard
+    ``press_count`` attribute. The swipes keep their gesture-named event
+    types: a swipe is not a press, and no standard type describes one.
     """
 
     _attr_has_entity_name = True
@@ -239,7 +265,13 @@ class ColmiRingTouchEvent(ColmiRingEntity, EventEntity):
         super().__init__(coordinator)
         self.entity_description = entity_description
         self._gesture = entity_description.key
-        self._attr_event_types = [entity_description.key]
+        if self._gesture == GESTURE_TAP:
+            # Button-standard entity: the trigger UI counts presses here.
+            # SINGLE_PRESS must be listed for MULTI_PRESS to be valid.
+            self._attr_device_class = EventDeviceClass.BUTTON
+            self._attr_event_types = list(_TAP_EVENT_TYPES)
+        else:
+            self._attr_event_types = [self._gesture]
         self._attr_unique_id = (
             f"{coordinator.config_entry.entry_id}_touch_{entity_description.key}"
         )
@@ -262,6 +294,16 @@ class ColmiRingTouchEvent(ColmiRingEntity, EventEntity):
         """Fire if this report set our gesture's bit."""
         if self._gesture not in event.gestures:
             return
-        self._trigger_event(self._gesture, event.as_event_data())
+        data = event.as_event_data()
+        if self._gesture == GESTURE_TAP:
+            # One press is the standard single press; two or more are a multi
+            # press, whose count is the standard ATTR_PRESS_COUNT attribute.
+            if event.press_count > 1:
+                data[ATTR_PRESS_COUNT] = event.press_count
+                self._trigger_event(ButtonEventType.MULTI_PRESS, data)
+            else:
+                self._trigger_event(ButtonEventType.SINGLE_PRESS, data)
+        else:
+            self._trigger_event(self._gesture, data)
         # Refresh the "last triggered" timestamp shown in the UI.
         self.async_write_ha_state()

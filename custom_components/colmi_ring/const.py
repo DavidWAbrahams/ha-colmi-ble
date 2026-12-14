@@ -187,14 +187,10 @@ CONF_PIPELINE_POLL = "pipeline_poll"
 
 # --- Motion / gesture detection -------------------------------------------
 #
-# Home Assistant event type fired by the gesture event entities and the
-# custom event of the same name.
-GESTURE_EVENT_TYPE = "colmi_ring_gesture"
-
-# Event type for the R08 touch surface (tap / swipe), kept separate from the
-# accelerometer gestures above: different sensor, different firmware path, and
-# an R08-only capability, so the two event kinds stay separately subscribable.
-TOUCH_EVENT_TYPE = "colmi_ring_touch"
+# The gesture and touch events live entirely on the event entities (gesture
+# keys as event types, and the BUTTON-standard single_press/multi_press for
+# the tap); the old colmi_ring_gesture / colmi_ring_touch bus events were
+# removed in the 0.4.0 clean break to the standard pattern.
 
 # The two sessions refuse each other with these (see MotionManager): RAW mode
 # takes the accelerometer for itself and silences the ring's camera-gesture
@@ -692,11 +688,13 @@ TOUCH_SLEEP_MINUTES_MAX = 255
 CONF_TOUCH_APP_TYPE = "touch_app_type"
 DEFAULT_TOUCH_APP_TYPE = 1
 
-# Seconds a tap chain stays open: each tap restarts the timer, and the Tap event
-# fires only once the window lapses, carrying ``tap_count`` so an automation can
-# tell one tap from two or three. The ring itself cannot tell - it reports every
-# press separately - so the coalescing is ours, in ``TouchManager``. 0 disables
-# it: every tap fires immediately as its own single-tap event.
+# Seconds a tap chain stays open: each tap restarts the timer, and the gesture
+# is announced once the window lapses, carrying ``press_count`` so an
+# automation can tell one press from two or three. The ring itself cannot tell -
+# it reports every press separately - so the coalescing is ours, in
+# ``TouchManager``. A chain of one is published as a single press; a chain of
+# two or more as a multi press. 0 disables the window: every press fires
+# immediately as its own single press, so a double press never announces as one.
 CONF_TOUCH_MULTI_TAP_WINDOW = "touch_multi_tap_window"
 DEFAULT_TOUCH_MULTI_TAP_WINDOW = 0.3
 MULTI_TAP_WINDOW_MIN = 0.0
