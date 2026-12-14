@@ -48,5 +48,11 @@
                 }
             }
         }
+    },
+    "issues": {
+        "legacy_bus_event_triggers": {
+            "title": "Automations use removed Colmi Ring event types",
+            "description": "These automations trigger on event types removed in Colmi Ring 0.4.0 and will never fire: {automations}. Migrate them to the ring's event entities - the Tap entity fires single_press / multi_press (with press_count), and the gesture entities fire their gesture keys (wave, hand_still, hand_flip, raised_hand, hand_chop, swipe_up, swipe_down). See the migration guide for examples."
+        }
     }
 }

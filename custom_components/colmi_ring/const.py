@@ -191,6 +191,16 @@ CONF_PIPELINE_POLL = "pipeline_poll"
 # keys as event types, and the BUTTON-standard single_press/multi_press for
 # the tap); the old colmi_ring_gesture / colmi_ring_touch bus events were
 # removed in the 0.4.0 clean break to the standard pattern.
+#
+# Automations that still reference the removed bus-event types are detected
+# at setup and raise a repair issue (see legacy_triggers.py). Only the two
+# integration-unique strings are scanned: a generic "tap" event type could
+# belong to any other integration, so flagging it would be a false alarm.
+LEGACY_BUS_EVENT_TYPES = frozenset({"colmi_ring_touch", "colmi_ring_gesture"})
+LEGACY_TRIGGERS_ISSUE_ID = "legacy_bus_event_triggers"
+LEGACY_TRIGGERS_LEARN_MORE_URL = (
+    "https://github.com/DavidWAbrahams/ha-colmi-ble#migrating-to-040"
+)
 
 # The two sessions refuse each other with these (see MotionManager): RAW mode
 # takes the accelerometer for itself and silences the ring's camera-gesture

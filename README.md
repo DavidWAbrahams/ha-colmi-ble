@@ -75,22 +75,42 @@ integration's options.
 | `hand_chop`   | hold arm vertical (raised), rapidly lower it to horizontal, and hold.                                                          |
 
 Each gesture also has a matching _event entity_ (`event.<ring>_wave`, `event.<ring>_hand_still`,
-`event.<ring>_hand_flip`, `event.<ring>_raised_hand`), so automations can trigger on either the
-entity or the event below.
-
-There is a `colmi_ring_gesture` event that carries the gesture, and any future ones that
-we may implement:
+`event.<ring>_hand_flip`, `event.<ring>_raised_hand`, `event.<ring>_hand_chop`), which is how
+automations trigger on gestures. The event type equals the gesture key:
 
 ```yaml
 trigger:
   - platform: event
-    event_type: colmi_ring_gesture
-    event_data:
-      gesture: hand_flip
+    event_type: hand_flip
+    target:
+      entity_id: event.<ring>_hand_flip
 action:
   - variables:
       angle_deg: "{{ trigger.event.data.angle_deg }}"
 ```
+
+The R08 touch surface works the same way, with one exception: the `Tap` entity follows the
+Home Assistant button standard, so it fires `single_press` and `multi_press` (the latter
+carrying a `press_count` attribute) and works with the unified **Button pressed** trigger and
+its Number of presses option. The swipe entities fire `swipe_up` / `swipe_down`.
+
+# Migrating to 0.4.0
+
+Version 0.4.0 adopted Home Assistant's standard button event types and **removed the old
+`colmi_ring_touch` and `colmi_ring_gesture` bus events**. Automations that still reference
+them will not error, but they will silently stop triggering. After updating, the integration
+raises a repair issue (Settings → Devices & Services → Repairs) naming any affected
+automations.
+
+Migrate each trigger to the matching event entity:
+
+| Old trigger                                                       | New trigger                                                     |
+| ----------------------------------------------------------------- | --------------------------------------------------------------- |
+| `event_type: colmi_ring_touch` + `gesture: tap`                   | Tap entity: `single_press` / `multi_press` (or Button pressed)  |
+| `event_type: colmi_ring_touch` + `gesture: swipe_up` / `swipe_down` | `swipe_up` / `swipe_down` on the swipe entity                 |
+| `event_type: colmi_ring_gesture` + `gesture: <key>`               | `<key>` on the gesture entity (`wave`, `hand_still`, ...)       |
+
+Also note the event-data field `tap_count` is now `press_count`.
 
 ## Raw accelerometer data
 

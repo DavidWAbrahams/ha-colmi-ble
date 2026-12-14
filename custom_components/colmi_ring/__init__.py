@@ -39,6 +39,7 @@ from .const import (
 from .coordinator import ColmiRingDataUpdateCoordinator
 from .data import ColmiRingData
 from .debug_probe import cancel_probe, register_probe_service, remove_probe_service
+from .legacy_triggers import async_check_legacy_triggers
 from .motion_manager import MotionManager
 from .ring_identity import (
     remember_advertisement_name,
@@ -295,6 +296,12 @@ async def async_setup_entry(
     # for the others.
     register_probe_service(hass)
     entry.async_on_unload(functools.partial(remove_probe_service, hass))
+
+    # Flag automations that still trigger on the bus events the 0.4.0 clean
+    # break removed: HA cannot validate those, so without this they would fail
+    # silently. Non-persistent, deduped by the issue registry, and re-checked
+    # on every setup so fixing the last automation clears the issue.
+    async_check_legacy_triggers(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))

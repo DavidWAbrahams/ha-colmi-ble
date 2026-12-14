@@ -146,6 +146,51 @@ _event_mod.ATTR_PRESS_COUNT = "press_count"
 _event_mod.ATTR_MULTI_PRESS_COUNT = "multi_press_count"
 sys.modules["homeassistant.components.event"] = _event_mod
 
+
+# A real ``homeassistant.helpers.issue_registry`` stand-in that records the
+# issues raised and deleted, so the legacy-trigger scan can be unit-tested
+# without the HA runtime. The auto-dummy would swallow the calls and leave
+# nothing to assert on.
+class _IssueSeverityStub:
+    WARNING = "warning"
+    ERROR = "error"
+
+
+class IssueRegistryRecorder:
+    """Records async_create_issue / async_delete_issue calls for assertions."""
+
+    def __init__(self) -> None:
+        self.created: list[dict] = []
+        self.deleted: list[tuple] = []
+
+    def reset(self) -> None:
+        self.created.clear()
+        self.deleted.clear()
+
+    def async_create_issue(self, hass, domain, issue_id, **kwargs):
+        self.created.append({"domain": domain, "issue_id": issue_id, **kwargs})
+
+    def async_delete_issue(self, hass, domain, issue_id):
+        self.deleted.append((domain, issue_id))
+
+
+_issue_recorder = IssueRegistryRecorder()
+_issue_mod = types.ModuleType("homeassistant.helpers.issue_registry")
+_issue_mod.async_create_issue = _issue_recorder.async_create_issue
+_issue_mod.async_delete_issue = _issue_recorder.async_delete_issue
+_issue_mod.IssueSeverity = _IssueSeverityStub
+_issue_mod.async_get = lambda hass: None
+# Expose the recorder so tests can reset and assert on the recorded calls.
+_issue_mod._recorder = _issue_recorder
+sys.modules["homeassistant.helpers.issue_registry"] = _issue_mod
+
+# Register ``homeassistant.helpers`` as a real package carrying the recorder so
+# ``from homeassistant.helpers import issue_registry as ir`` binds the stub.
+_ha_helpers = types.ModuleType("homeassistant.helpers")
+_ha_helpers.__path__ = []
+_ha_helpers.issue_registry = _issue_mod
+sys.modules.setdefault("homeassistant.helpers", _ha_helpers)
+
 # Zoneinfo-backed ``homeassistant.util.dt`` so DST math under test is genuine.
 # DEFAULT_TIME_ZONE is a ZoneInfo, as in real HA, making fold resolution real.
 _dt_mod = types.ModuleType("homeassistant.util.dt")
