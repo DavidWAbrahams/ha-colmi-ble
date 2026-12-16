@@ -14,8 +14,7 @@ Home Assistant will periodically pull data from your ring via Bluetooth Low Ener
 
 # Requirements
 
-Your home assistant device must have the ability to make active Bluetooth Low Energy (BLE) connections. The bluetooth adapter in a raspberry pi or some PC motherboards will satisfy this. It will also work with ESPHome bluetooth proxies if they are configured something like this:
-
+Your home assistant device must have the ability to make active Bluetooth Low Energy (BLE) connections. It has been developed and tested with ESPHome bluetooth proxies in mind. They are very cheap to distribute around your house. ESPHome config:
 ```
 esp32_ble_tracker:
   scan_parameters:
@@ -24,6 +23,8 @@ esp32_ble_tracker:
 bluetooth_proxy:
   active: true
 ```
+
+The bluetooth adapter in a raspberry pi or some PC motherboards may also satisfy this, although I have not yet had reports of success with this. Home Assistant automatically configured more aggressive connection parameters for a bluetooth adapter vs a proxy, and I think the Colmi rings do not appreciate this.
 
 # Ring buying advice
 
