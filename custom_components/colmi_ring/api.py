@@ -302,12 +302,37 @@ STREAM_LOCK_WAIT_S = 90.0
 # Button presses and settings writes come from a person in the UI, so a poll
 # already on the air is worth a short wait rather than an instant refusal.
 USER_LOCK_WAIT_S = 15.0
-# The shared link is opened on demand and closed this long after its last user
-# leaves. Lazy persistence: overlapping callers reuse one connection instead of
-# racing to connect one each, while a ring nobody is talking to costs no more
-# battery than under the old connect-per-session client (10 s comfortably
-# covers a poll's command gaps and a button pressed straight after a refresh).
-LINK_IDLE_DISCONNECT_S = 10.0
+# The shared link is opened on demand and closed after its last user leaves,
+# with two tiers so a human's burst of actions stays fast. Lazy persistence:
+# overlapping callers reuse one connection instead of racing to connect one
+# each, while a ring nobody is talking to costs no more battery than under the
+# old connect-per-session client.
+#
+# Automated traffic (polls) gets the short tier: it runs on a schedule, so a
+# gap of this size between its command exchanges is normal and the link can
+# rest. Human-initiated traffic (button presses, settings writes, on-demand
+# readings) gets the long tier: a person toggling a few things in a row should
+# not pay the ~10s reconnect between each, because the ring answers each
+# command ~9-10s late regardless (see REPLY_TIMEOUT). The longer window keeps
+# the link warm across a burst of human actions; it still expires, so an idle
+# ring is not held connected indefinitely.
+LINK_IDLE_DISCONNECT_S = 20.0
+USER_LINK_IDLE_DISCONNECT_S = 60.0
+# Purposes that count as human-initiated for the idle tier. Kept in sync with
+# the is_user check in SharedLink.acquire().
+USER_PURPOSES = frozenset(
+    {
+        "blink",
+        "reboot",
+        "settings",
+        "spo2",
+        "live-hr",
+        "hrv",
+        "battery",
+        "set-time",
+        "probe",
+    }
+)
 # How stale the cached monitoring preferences and HR-logging settings may get
 # before a poll re-reads them from the ring (0x16/0x38/0x3A/0x2C). These only
 # change when someone changes them - and every change goes through this client,
@@ -2287,8 +2312,10 @@ class SharedLink:
     at a time. This class owns that:
 
     - **Lazy persistence** - the connection is opened on demand by the first
-      user and closed :data:`LINK_IDLE_DISCONNECT_S` after the last one
-      leaves, so overlapping callers reuse one link while an idle ring costs
+      user and closed after the last one leaves (:data:`LINK_IDLE_DISCONNECT_S`
+      for automated traffic, :data:`USER_LINK_IDLE_DISCONNECT_S` while a
+      human-initiated transaction is still within its warm window), so
+      overlapping callers reuse one link while an idle ring costs
       no battery.
     - **Transactions** (:meth:`acquire`) - take the transaction lock, install
       fresh command handlers on the connection, run one logical exchange (a
@@ -2354,6 +2381,12 @@ class SharedLink:
         self._users = 0
         self._exclusive = False
         self._idle_handle: asyncio.TimerHandle | None = None
+        # Timestamp of the most recent human-initiated transaction (see
+        # USER_PURPOSES), monotonic. _maybe_idle() arms the long idle window
+        # while that is recent, so a burst of human actions keeps the link
+        # warm; it decays on its own, so an unattended ring falls back to the
+        # short window without needing an explicit reset.
+        self._last_user_at: float = 0.0
         # Cumulative seconds spent waiting for the tx lock inside acquire()
         # across this link's life. The poll's per-group timings include this
         # wait, so without it a group showing "20s" cannot be told apart
@@ -2442,9 +2475,10 @@ class SharedLink:
         # User-priority transactions (button presses, settings writes) set
         # this flag so the poll yields between groups instead of running all
         # five back-to-back and making the user wait 10-20s.
-        is_user = purpose in ("blink", "reboot", "settings", "spo2", "live-hr", "hrv", "battery", "set-time", "probe")
+        is_user = purpose in USER_PURPOSES
         if is_user:
             self._user_waiting = True
+            self._last_user_at = time.monotonic()
         _wait_start = time.monotonic()
         try:
             _connect_waited = time.monotonic() - _wait_start
@@ -2619,11 +2653,29 @@ class SharedLink:
             self._idle_handle = None
 
     def _maybe_idle(self) -> None:
-        """Arm the idle disconnect if this was the last user of the link."""
+        """
+        Arm the idle disconnect if this was the last user of the link.
+
+        Two tiers, measured from the last message of each kind: a human-
+        initiated transaction (button press, settings write, on-demand reading)
+        keeps the link open USER_LINK_IDLE_DISCONNECT_S so a burst of them
+        reuses one connection instead of paying the ~10s reconnect each time;
+        automated traffic (polls) gets the short LINK_IDLE_DISCONNECT_S, since
+        scheduled traffic tolerates a gap and an unattended ring should not be
+        held connected. The longer window wins only while it is the more
+        recent activity, so a poll that follows a human action still rests the
+        link on the short schedule once the human's window has elapsed.
+        """
         if self._users or self._conn is None or self._idle_handle is not None:
             return
+        now = time.monotonic()
+        # A human action is the most recent activity: stay warm for the
+        # remainder of its window (at most USER_LINK_IDLE_DISCONNECT_S). Once
+        # that has elapsed, fall back to the short automated tier.
+        user_remaining = USER_LINK_IDLE_DISCONNECT_S - (now - self._last_user_at)
+        delay = user_remaining if user_remaining > 0 else LINK_IDLE_DISCONNECT_S
         self._idle_handle = self._hass.loop.call_later(
-            LINK_IDLE_DISCONNECT_S, self._async_idle_expired
+            delay, self._async_idle_expired
         )
 
     def _async_idle_expired(self) -> None:

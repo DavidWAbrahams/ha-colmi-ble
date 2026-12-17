@@ -478,15 +478,13 @@ def test_user_purpose_set_is_complete() -> None:
     """Every user-initiated purpose is in the priority set.
 
     Guards against a new user action being added without it being recognised
-    as user-priority (which would let a poll starve it). The set is read from
-    the source so the test tracks the implementation.
+    as user-priority (which would let a poll starve it, and would also keep
+    it out of the long idle window). The set lives in api.USER_PURPOSES and
+    acquire() checks membership in it, so the test asserts the constant
+    directly rather than scraping acquire()'s source.
     """
-    import inspect
-
     from custom_components.colmi_ring import api as api_module
 
-    source = inspect.getsource(api_module.SharedLink.acquire)
-    # The is_user tuple in acquire() lists the user purposes.
     expected = {
         "blink",
         "reboot",
@@ -498,8 +496,17 @@ def test_user_purpose_set_is_complete() -> None:
         "set-time",
         "probe",
     }
-    for purpose in expected:
-        assert f'"{purpose}"' in source, f"{purpose} missing from is_user set"
+    assert api_module.USER_PURPOSES == expected
+
+
+def test_idle_tiers_use_the_two_constants() -> None:
+    """The idle disconnect has a short automated tier and a long human tier."""
+    from custom_components.colmi_ring import api as api_module
+
+    assert api_module.LINK_IDLE_DISCONNECT_S == 20.0
+    assert api_module.USER_LINK_IDLE_DISCONNECT_S == 60.0
+    # The human tier must be the longer one, or warmth would be pointless.
+    assert api_module.USER_LINK_IDLE_DISCONNECT_S > api_module.LINK_IDLE_DISCONNECT_S
 
 
 # ---------------------------------------------------------------------------
