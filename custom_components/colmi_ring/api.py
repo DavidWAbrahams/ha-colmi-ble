@@ -2478,7 +2478,6 @@ class SharedLink:
         is_user = purpose in USER_PURPOSES
         if is_user:
             self._user_waiting = True
-            self._last_user_at = time.monotonic()
         _wait_start = time.monotonic()
         try:
             _connect_waited = time.monotonic() - _wait_start
@@ -2528,6 +2527,11 @@ class SharedLink:
             _wait_start = _held
             if is_user:
                 self._user_waiting = False
+                # Stamp on completion, not start: the warm window is meant to
+                # run USER_LINK_IDLE_DISCONNECT_S from when the human's action
+                # is *done*, so a slow ~10s command does not eat into its own
+                # 60s of post-action warmth. _maybe_idle() below reads this.
+                self._last_user_at = _held
             self._users -= 1
             if have_tx:
                 conn.end_transaction()
@@ -2656,22 +2660,25 @@ class SharedLink:
         """
         Arm the idle disconnect if this was the last user of the link.
 
-        Two tiers, measured from the last message of each kind: a human-
-        initiated transaction (button press, settings write, on-demand reading)
-        keeps the link open USER_LINK_IDLE_DISCONNECT_S so a burst of them
-        reuses one connection instead of paying the ~10s reconnect each time;
-        automated traffic (polls) gets the short LINK_IDLE_DISCONNECT_S, since
-        scheduled traffic tolerates a gap and an unattended ring should not be
-        held connected. The longer window wins only while it is the more
-        recent activity, so a poll that follows a human action still rests the
-        link on the short schedule once the human's window has elapsed.
+        Two tiers, each measured from the *completion* of the last message of
+        that kind: a human-initiated transaction (button press, settings
+        write, on-demand reading) keeps the link open USER_LINK_IDLE_DISCONNECT_S
+        from when it finished, so a burst of them reuses one connection instead
+        of paying the ~10s reconnect each time; automated traffic (polls) gets
+        the short LINK_IDLE_DISCONNECT_S, since scheduled traffic tolerates a
+        gap and an unattended ring should not be held connected. The human
+        window is stamped on completion (see acquire()), so a slow ~10s command
+        does not eat into its own post-action warmth. The longer window wins
+        only while it is the more recent activity, so a poll that follows a
+        human action still rests the link on the short schedule once the
+        human's window has elapsed.
         """
         if self._users or self._conn is None or self._idle_handle is not None:
             return
         now = time.monotonic()
-        # A human action is the most recent activity: stay warm for the
-        # remainder of its window (at most USER_LINK_IDLE_DISCONNECT_S). Once
-        # that has elapsed, fall back to the short automated tier.
+        # A human action just completed: stay warm for the full
+        # USER_LINK_IDLE_DISCONNECT_S from now. Once that has elapsed (or if
+        # the last activity was a poll), fall back to the short automated tier.
         user_remaining = USER_LINK_IDLE_DISCONNECT_S - (now - self._last_user_at)
         delay = user_remaining if user_remaining > 0 else LINK_IDLE_DISCONNECT_S
         self._idle_handle = self._hass.loop.call_later(
