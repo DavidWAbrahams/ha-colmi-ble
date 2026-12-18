@@ -353,6 +353,10 @@ HRV_SLOT_S = 30 * 60
 # The skin-temperature history (big-data 0x25) is a 30-minute slot grid too,
 # so it follows the same re-read cadence.
 TEMPERATURE_SLOT_S = 30 * 60
+# The SpO2 history (big-data 0x2A) fills one hourly min/max pair per hour, so
+# its re-read cadence follows the hour boundary (the ring samples about once
+# per hour, so re-reading within an hour cannot surface a new pair).
+SPO2_SLOT_S = 60 * 60
 # The sleep log (big-data 0x27) is recorded one stage at a time on the ring's
 # own five-minute grid while a night is in progress, so it is re-read on a
 # five-minute cadence: fresh enough that the reported stage tracks the sleeper
@@ -1718,6 +1722,21 @@ class _RingConnection:
             sessions.extend(sleep.parse_sleep_sessions(payload))
         return sessions
 
+    async def get_spo2_log(self, days_ago: int = 0) -> list[spo2.Spo2Log]:
+        """Read a day's blood-oxygen history (big-data 0x2A)."""
+        frame = spo2.read_spo2_packet(days_ago)
+        frames = await self._bigdata_request(frame, big_data.TYPE_SPO2)
+        logs: list[spo2.Spo2Log] = []
+        for _type, payload in frames:
+            LOGGER.debug(
+                "Colmi ring %s SpO2 big-data reply payload (%d bytes): %s",
+                self._address,
+                len(payload),
+                payload.hex(),
+            )
+            logs.extend(spo2.parse_spo2_blocks(payload))
+        return logs
+
     async def get_steps(
         self, target: datetime, today: datetime | None = None
     ) -> list[steps.SportDetail] | steps.NoData:
@@ -3020,6 +3039,12 @@ class ColmiRingApiClient:
         # cached sessions feed the sleep-stage sensor on every poll in between.
         self._sleep_log: list[sleep.SleepSession] | None = None
         self._sleep_slot: int | None = None
+        # Today's blood-oxygen history log (big-data 0x2A) and the hour it was
+        # read for. Filled one hourly min/max pair at a time when the ring's
+        # all-day SpO2 monitoring is on, so the log is re-read at most once per
+        # hour and the cached day feeds the sensor in between.
+        self._spo2_log: spo2.Spo2Log | None = None
+        self._spo2_slot: int | None = None
         # Cached ring configuration: the HR-logging settings (0x16) and the
         # three all-day monitoring preferences (HRV 0x38, temperature 0x3A,
         # SpO2 0x2C). None while never read (or never answered); a pref is
@@ -3168,6 +3193,8 @@ class ColmiRingApiClient:
         temperature_timestamp: datetime | None = None
         sleep_stage: str | None = None
         sleep_stage_timestamp: datetime | None = None
+        spo2_value: int | None = None
+        spo2_timestamp: datetime | None = None
         prev_day: str | None = None
         # Per-group latency, logged at DEBUG when the poll finishes: one line
         # per group plus the total, so a slow poll is diagnosable from the log
@@ -3216,6 +3243,8 @@ class ColmiRingApiClient:
                 "temperature_monitoring": temperature_monitoring,
                 "supports_blood_oxygen": supports_blood_oxygen,
                 "spo2_monitoring": spo2_monitoring,
+                "spo2": spo2_value if full else None,
+                "spo2_timestamp": spo2_timestamp if full else None,
                 "supports_sleep": supports_sleep,
                 "sleep_stage": sleep_stage if full else None,
                 "sleep_stage_timestamp": sleep_stage_timestamp if full else None,
@@ -3708,13 +3737,13 @@ class ColmiRingApiClient:
         if self._link.user_waiting:
             return _yield_to_user("user transaction waiting")
 
-        # --- Group 3b: temperature + sleep history (big-data channel) ---------
+        # --- Group 3b: temperature + sleep + SpO2 (big-data channel) ----------
         # These are the slowest commands in the poll: fragmented across BLE
         # notifications with CRC validation, up to 6s first-frame timeout each.
         # Splitting them from group 3a halves the worst-case lock hold. Each
         # read also gets its own acquire and a yield check between them, so a
         # user transaction arriving mid-group waits out at most one big-data
-        # read instead of both.
+        # read instead of all three.
         _group_start = time.monotonic()
         # Skin temperature rides the big-data channel on the same 30-min
         # slot grid, so it is re-read at most once per slot; its newest
@@ -3749,11 +3778,25 @@ class ColmiRingApiClient:
                 off_wrist=bool(battery_charging) or bool(hr_zero_reading),
                 sport_bins=sport_bins,
             )
-        timings["group3b_temp+sleep"] = time.monotonic() - _group_start
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before the SpO2 read re-acquires it.
+        await asyncio.sleep(0)
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
+
+        # The SpO2 log rides the big-data channel as one hourly (min, max)
+        # pair per hour, so it is re-read at most once per hour; the newest
+        # sampled hour feeds the blood-oxygen sensor. Rings whose capability
+        # bit rules out blood oxygen are never probed.
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
+            spo2_value, spo2_timestamp = await self._async_spo2_reading(
+                conn, enabled=supports_blood_oxygen is not False
+            )
+        timings["group3b_temp+sleep+spo2"] = time.monotonic() - _group_start
         LOGGER.debug(
-            "Colmi ring %s poll group3b_temp+sleep took %.2fs",
+            "Colmi ring %s poll group3b_temp+sleep+spo2 took %.2fs",
             self._ring_address,
-            timings["group3b_temp+sleep"],
+            timings["group3b_temp+sleep+spo2"],
         )
 
         # Yield to the event loop so a waiting user transaction can acquire
@@ -3999,6 +4042,65 @@ class ColmiRingApiClient:
         if active and not covering:
             return "awake", now
         return label, now
+
+    async def _async_spo2_reading(
+        self, conn: _RingConnection, *, enabled: bool
+    ) -> tuple[int | None, datetime | None]:
+        """
+        Return (newest blood oxygen percent, timestamp), refetched per hour.
+
+        The ring appends one hourly (min, max) pair per hour when its all-day
+        SpO2 monitoring is on, so the 0x2A history is re-read only when the
+        hour number changes; between hours the cached day feeds the sensor.
+        The newest sampled hour wins. Rings whose capability bitmap rules out
+        blood oxygen are never probed.
+        """
+        if not enabled:
+            self._spo2_slot = None
+            self._spo2_log = None
+            return None, None
+        now = date_utils.now()
+        slot = int(now.timestamp()) // SPO2_SLOT_S
+        if slot != self._spo2_slot:
+            self._spo2_slot = slot
+            self._spo2_log = await self._async_read_spo2(conn)
+        log = self._spo2_log
+        if log is None:
+            return None, None
+        # Same future-slot guard as the 30-min logs: anchor to the real UTC
+        # day and drop anything the ring clock could place after now.
+        samples = [(v, ts) for v, ts in log.samples_with_times() if ts <= now]
+        if not samples:
+            return None, None
+        return max(samples, key=lambda s: s[1])
+
+    async def _async_read_spo2(self, conn: _RingConnection) -> spo2.Spo2Log | None:
+        """
+        Read today's blood-oxygen history (big-data 0x2A), or None when empty.
+
+        A ring with all-day SpO2 monitoring off answers with an empty payload
+        (or nothing); that clears the cached day, and the next attempt waits
+        for the next hour rather than re-probing every poll. ``days_ago=0`` is
+        what returns the current day's in-progress block.
+        """
+        try:
+            logs = await conn.get_spo2_log()
+        except ColmiRingApiClientError:
+            LOGGER.debug(
+                "Colmi ring %s did not answer SpO2 history query",
+                self._ring_address,
+            )
+            return self._spo2_log  # a failed fetch keeps the cached day
+        # Keep the newest block that has any sampled hour, mirroring
+        # _async_read_temperature's treatment of a multi-block reply.
+        for log in sorted(logs, key=lambda lg: lg.timestamp, reverse=True):
+            if any(lo or hi for lo, hi in log.pairs):
+                return log
+        LOGGER.debug(
+            "Colmi ring %s reported an empty SpO2 history",
+            self._ring_address,
+        )
+        return None
 
     async def _async_read_sleep(
         self, conn: _RingConnection

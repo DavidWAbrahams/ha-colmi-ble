@@ -289,6 +289,10 @@ class _FakeConn:
         self.commands.append("sleep")
         return None
 
+    async def get_spo2_log(self):  # noqa: ANN201
+        self.commands.append("spo2_history")
+        return []
+
 
 def _make_client(
     conn: _FakeConn, *, user_waiting: bool = False
@@ -308,6 +312,8 @@ def _make_client(
     client._temp_slot = None
     client._sleep_log = None
     client._sleep_slot = None
+    client._spo2_log = None
+    client._spo2_slot = None
     # Cached settings/prefs (see SETTINGS_RECONCILE_S): None + never-read
     # means the first poll reconciles, matching the serial-command fakes.
     client._settings_cache = None
@@ -377,7 +383,7 @@ def test_fast_poll_skips_history_groups() -> None:
     assert "set_time" in conn.commands
     assert "hr_log" in conn.commands
     # ...and the history reads did not.
-    history_cmds = {"stress", "hrv_history", "temperature", "sleep"}
+    history_cmds = {"stress", "hrv_history", "temperature", "sleep", "spo2_history"}
     assert not (history_cmds & set(conn.commands)), (
         f"fast poll issued history commands: {conn.commands}"
     )
@@ -400,6 +406,8 @@ def test_fast_poll_skips_history_groups() -> None:
         "skin_temperature_timestamp",
         "sleep_stage",
         "sleep_stage_timestamp",
+        "spo2",
+        "spo2_timestamp",
         "prev_day",
     ):
         assert result[key] is None, f"fast poll left a non-None {key}"
@@ -449,7 +457,8 @@ def test_full_poll_includes_history_keys() -> None:
         client.async_get_data(fast=False)
     )
 
-    # Every history key is present in a full poll's result.
+    # Every history key is present in a full poll's result, and the SpO2
+    # big-data read ran alongside the other history reads.
     for key in (
         "stress",
         "stress_timestamp",
@@ -459,10 +468,15 @@ def test_full_poll_includes_history_keys() -> None:
         "skin_temperature_timestamp",
         "sleep_stage",
         "sleep_stage_timestamp",
+        "spo2",
+        "spo2_timestamp",
         "prev_day",
         "hrv_entries",
     ):
         assert key in result, f"full poll result missing {key}"
+    assert "spo2_history" in conn.commands, (
+        f"full poll did not read the SpO2 history: {conn.commands}"
+    )
 
 
 def _make_flipping_client(conn: _FakeConn, flip_at: str) -> ColmiRingApiClient:

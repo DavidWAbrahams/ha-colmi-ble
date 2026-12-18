@@ -817,13 +817,24 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             LOGGER.exception("Colmi ring history backfill errored")
 
     def _apply_spo2_reading(self, data: dict[str, Any]) -> None:
-        """Overlay the persisted on-demand SpO2 reading, if any."""
+        """
+        Overlay the on-demand SpO2 reading while it is the fresher sample.
+
+        Polls now carry history-derived spo2 keys from the Colmi 0x2A day log,
+        so the Read-SpO2-button reading in ``spo2_reading`` wins only while it
+        is at least as new as the polled sample - exactly like the HRV and live
+        heart-rate overlays - and is dropped once the ring's history overtakes
+        it. Rings without SpO2 history capability keep the button reading
+        (their polled spo2 stays None, so _prefer_newer always accepts it).
+        """
         if self.spo2_reading is not None:
-            data["spo2"] = self.spo2_reading.get("spo2")
-            data["spo2_timestamp"] = self.spo2_reading.get("spo2_timestamp")
-        else:
-            data.setdefault("spo2", None)
-            data.setdefault("spo2_timestamp", None)
+            if self._prefer_newer(data, self.spo2_reading, "spo2", "spo2_timestamp"):
+                data["spo2"] = self.spo2_reading.get("spo2")
+                data["spo2_timestamp"] = self.spo2_reading.get("spo2_timestamp")
+            else:
+                self.spo2_reading = None
+        data.setdefault("spo2", None)
+        data.setdefault("spo2_timestamp", None)
 
     def _apply_live_heart_rate(self, data: dict[str, Any]) -> None:
         """
