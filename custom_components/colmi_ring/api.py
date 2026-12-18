@@ -2407,6 +2407,19 @@ class SharedLink:
         conn = self._conn
         return conn is not None and not conn.dead.is_set()
 
+    @property
+    def user_waiting(self) -> bool:
+        """
+        True while a human-initiated transaction is queued for the tx lock.
+
+        The poll reads this at its group boundaries (see async_get_data) and
+        skips the remaining slow history groups when set, so a button press or
+        settings write lands after at most the group already in flight instead
+        of competing with a poll that keeps running. Set by acquire()/gate()
+        when a USER_PURPOSES transaction starts, cleared when it finishes.
+        """
+        return self._user_waiting
+
     def lock_wait_stats(self) -> tuple[int, float, float]:
         """(count, total, longest) seconds spent waiting for the tx lock."""
         return self._lock_waits, self._lock_wait_total_s, self._lock_wait_max_s
@@ -3569,11 +3582,25 @@ class ColmiRingApiClient:
         # A fast poll (doorbell-triggered) stops here: the quick queries and
         # the heart-rate log are the only things a fresh-sample announcement
         # needs. The slow history groups run on the next scheduled poll.
-        if fast:
+        #
+        # The same early exit serves a second trigger: a human-initiated
+        # transaction (button press, settings write, on-demand reading) is
+        # waiting for the transaction lock (_user_waiting). The slow history
+        # groups below are the bulk of the poll and would otherwise keep the
+        # link busy while the user waits; skipping them lets the user
+        # transaction land after at most the group already in flight. This is
+        # the behaviour the _user_waiting comment in SharedLink always promised
+        # but the poll never implemented. The skipped groups refresh on the
+        # next scheduled poll - they are 30-min-slot history reads, so one
+        # missed cycle costs no meaningful freshness, and the coordinator
+        # merges partial results into last-known data.
+        if fast or self._link.user_waiting:
+            reason = "doorbell" if fast else "user transaction waiting"
             LOGGER.debug(
-                "Colmi ring %s fast poll complete (doorbell) in %.2fs"
+                "Colmi ring %s poll complete (%s) in %.2fs"
                 " (%s); skipping history groups",
                 self._ring_address,
+                reason,
                 time.monotonic() - _poll_start,
                 ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
             )

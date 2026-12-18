@@ -290,7 +290,9 @@ class _FakeConn:
         return None
 
 
-def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
+def _make_client(
+    conn: _FakeConn, *, user_waiting: bool = False
+) -> ColmiRingApiClient:
     """Build a client whose shared link yields ``conn`` for every acquire."""
     client = ColmiRingApiClient.__new__(ColmiRingApiClient)
     client._ring_address = "AA:BB:CC:DD:EE:FF"
@@ -318,17 +320,25 @@ def _make_client(conn: _FakeConn) -> ColmiRingApiClient:
     # fetches it via set_time; subsequent polls reuse the cache.
     client._capability_cache = None
 
-    client._link = _link_for(conn)
+    client._link = _link_for(conn, user_waiting=user_waiting)
     return client
 
 
-def _link_for(conn: _FakeConn) -> Any:  # noqa: ANN401
-    """A fake link yielding ``conn`` for every acquire (with lock stats)."""
+def _link_for(conn: _FakeConn, *, user_waiting: bool = False) -> Any:  # noqa: ANN401
+    """A fake link yielding ``conn`` for every acquire (with lock stats).
+
+    ``user_waiting`` mirrors SharedLink.user_waiting so a test can drive the
+    poll's "skip history groups when a user transaction is queued" branch.
+    """
 
     class _FakeLink:
         # Counter the poll's final DEBUG line reports; mirror SharedLink.
         def lock_wait_stats(self):  # noqa: ANN202
             return 0, 0.0, 0.0
+
+        @property
+        def user_waiting(self) -> bool:
+            return user_waiting
 
         def acquire(self, purpose, wait_s):  # noqa: ANN001, ARG002
             class _Ctx:
@@ -395,15 +405,45 @@ def test_fast_poll_skips_history_groups() -> None:
         assert result[key] is None, f"fast poll left a non-None {key}"
 
 
+def test_poll_skips_history_when_user_waiting() -> None:
+    """A scheduled poll that sees a queued user transaction skips history.
+
+    This is the user-priority yield: while a button press / settings write is
+    waiting for the tx lock (link.user_waiting), the poll must stop after its
+    quick groups so the user transaction lands promptly, exactly like the fast
+    (doorbell) poll. The history commands must not be issued.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn, user_waiting=True)
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # Group 1 + 2 quick commands ran...
+    assert "battery" in conn.commands
+    assert "hr_log" in conn.commands
+    # ...and the history reads did not, even though fast=False.
+    history_cmds = {"stress", "hrv_history", "temperature", "sleep"}
+    assert not (history_cmds & set(conn.commands)), (
+        f"poll yielded to a user transaction but still ran history: {conn.commands}"
+    )
+    # Live values present; history keys None, same shape as the fast poll.
+    assert result["battery_level"] == 80
+    for key in ("stress", "hrv", "skin_temperature", "sleep_stage", "prev_day"):
+        assert result[key] is None, f"user-waiting poll left a non-None {key}"
+
+
 def test_full_poll_includes_history_keys() -> None:
     """A full poll (fast=False) carries the history keys in its result dict.
 
     The fake connection answers None for the history reads, but the keys must
     be present (not missing) so the coordinator's merge logic can rely on
-    them. This is the contrast case to the fast poll above.
+    them. This is the contrast case to the fast poll above. No user
+    transaction is waiting, so the history groups run.
     """
     conn = _FakeConn()
-    client = _make_client(conn)
+    client = _make_client(conn, user_waiting=False)
 
     result = asyncio.new_event_loop().run_until_complete(
         client.async_get_data(fast=False)
