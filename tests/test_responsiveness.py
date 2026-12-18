@@ -465,6 +465,103 @@ def test_full_poll_includes_history_keys() -> None:
         assert key in result, f"full poll result missing {key}"
 
 
+def _make_flipping_client(conn: _FakeConn, flip_at: str) -> ColmiRingApiClient:
+    """Build a client whose link reports ``user_waiting`` True after ``flip_at``.
+
+    ``flip_at`` names the last command that runs with the flag False; from the
+    next boundary check on, the flag is True. This drives the poll's mid-group
+    yield checks (between the sub-groups of groups 3a and 3b) the way a real
+    user transaction arriving mid-poll would.
+    """
+    state = {"waiting": False}
+    client = _make_client(conn)
+
+    class _FakeLink:
+        def lock_wait_stats(self):  # noqa: ANN202
+            return 0, 0.0, 0.0
+
+        @property
+        def user_waiting(self) -> bool:
+            return state["waiting"]
+
+        def acquire(self, purpose, wait_s):  # noqa: ANN001, ARG002
+            class _Ctx:
+                async def __aenter__(self_inner):  # noqa: N805
+                    return conn
+
+                async def __aexit__(self_inner, *exc):  # noqa: N805
+                    return False
+
+            return _Ctx()
+
+    client._link = _FakeLink()
+
+    # Flip the flag the moment the named command is recorded, so the boundary
+    # check that follows it sees the user transaction as waiting.
+    class _FlippingCommands(list):
+        def append(self, cmd):  # noqa: ANN001, D102
+            super().append(cmd)
+            if cmd == flip_at:
+                state["waiting"] = True
+
+    conn.commands = _FlippingCommands()
+    return client
+
+
+def test_poll_stops_after_stress_when_user_waits_mid_group3a() -> None:
+    """A user transaction arriving after the stress read stops the HRV read.
+
+    Group 3a is subdivided into two acquires (stress, then HRV) with a yield
+    check between them. When ``user_waiting`` flips True after the stress
+    command, the poll must not start the HRV read: the user's action lands
+    after at most the stress read already in flight.
+    """
+    conn = _FakeConn()
+    client = _make_flipping_client(conn, "stress")
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # Groups 1, 2 and the stress read ran...
+    for cmd in ("battery", "steps", "hr_log", "stress"):
+        assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
+    # ...but the poll yielded at the stress/HRV boundary: neither the HRV read
+    # nor anything in group 3b or 4 ran.
+    for cmd in ("hrv_history", "temperature", "sleep"):
+        assert cmd not in conn.commands, f"poll ran {cmd} after yielding"
+    # The partial result keeps the live values and clears the history keys.
+    assert result["battery_level"] == 80
+    for key in ("hrv", "skin_temperature", "sleep_stage", "prev_day"):
+        assert result[key] is None, f"partial poll left a non-None {key}"
+
+
+def test_poll_stops_after_temperature_when_user_waits_mid_group3b() -> None:
+    """A user transaction arriving after the temperature read stops the sleep read.
+
+    Group 3b is subdivided into two acquires (temperature, then sleep) with a
+    yield check between them. When ``user_waiting`` flips True after the
+    temperature command, the poll must not start the sleep big-data read: the
+    user's action lands after at most the temperature read already in flight.
+    """
+    conn = _FakeConn()
+    client = _make_flipping_client(conn, "temperature")
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # Groups 1, 2, the stress/HRV reads and the temperature read ran...
+    for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history", "temperature"):
+        assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
+    # ...but the poll yielded at the temperature/sleep boundary.
+    assert "sleep" not in conn.commands, "poll ran sleep after yielding"
+    # The partial result keeps the live values and clears the history keys.
+    assert result["battery_level"] == 80
+    for key in ("sleep_stage", "prev_day"):
+        assert result[key] is None, f"partial poll left a non-None {key}"
+
+
 # ---------------------------------------------------------------------------
 # 4. User-priority lock yielding (_user_waiting)
 # ---------------------------------------------------------------------------

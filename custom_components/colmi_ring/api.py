@@ -3081,10 +3081,11 @@ class ColmiRingApiClient:
             raise ColmiRingApiClientBusyError(measurement_busy_message(self._measuring))
         self._measuring = name
 
-    async def async_get_data(  # noqa: PLR0915, PLR0912, C901 - one straight-line
-        # poll of every capability; the length, branch count and complexity
-        # come from the per-query try/excepts and the pipeline-poll experiment
-        # branch, each guarding one independent feature
+    async def async_get_data(  # noqa: PLR0911, PLR0915, PLR0912, C901
+        # one straight-line poll of every capability; the length, branch count
+        # and complexity come from the per-query try/excepts and the
+        # pipeline-poll experiment branch, each guarding one independent
+        # feature. PLR0911 (return count) comes from the per-group yield points.
         self,
         include_previous_day: bool = False,
         fast: bool = False,
@@ -3183,12 +3184,13 @@ class ColmiRingApiClient:
             or _poll_start - self._config_read_at >= SETTINGS_RECONCILE_S
         )
         # Build the poll's result dict from the variables populated so far.
-        # Every group boundary can yield to a waiting user transaction (and a
-        # fast/doorbell poll stops after group 2), so this is called from each
-        # exit point; the groups that have not run yet contribute their None /
-        # empty initial values, which the coordinator merges into last-known
-        # data. ``full`` selects whether the history keys carry the values the
-        # groups produced (a complete poll) or None (a partial one).
+        # Every group boundary - including the boundaries between the sub-groups
+        # inside groups 3a and 3b - can yield to a waiting user transaction
+        # (and a fast/doorbell poll stops after group 2), so this is called
+        # from each exit point; the groups that have not run yet contribute
+        # their None / empty initial values, which the coordinator merges into
+        # last-known data. ``full`` selects whether the history keys carry the
+        # values the groups produced (a complete poll) or None (a partial one).
         def _poll_result(*, full: bool) -> dict[str, Any]:
             return {
                 "heart_rate": heart_rate,
@@ -3663,29 +3665,36 @@ class ColmiRingApiClient:
         # --- Group 3a: stress + HRV history (16-byte commands) ----------------
         # These are multi-packet but still on the fast 16-byte command channel.
         # Releasing the lock after them lets a button press land before the
-        # slow big-data reads in group 3b.
+        # slow big-data reads in group 3b. The two reads are independent, so
+        # each gets its own acquire and a yield check between them: a user
+        # transaction arriving mid-group waits out at most one read, not both.
         _group_start = time.monotonic()
+        # Stress is logged one value per 30-min slot of the ring's day,
+        # so the log is re-read only when that slot changes and the
+        # cached newest sample is reported in between. This stays after
+        # the clock sync above: the stress log carries no timestamps of
+        # its own, so its slots are anchored to UTC midnight. Rings whose
+        # capability bit rules out stress are never probed.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
-            # Stress is logged one value per 30-min slot of the ring's day,
-            # so the log is re-read only when that slot changes and the
-            # cached newest sample is reported in between. This stays after
-            # the clock sync above: the stress log carries no timestamps of
-            # its own, so its slots are anchored to UTC midnight. Rings whose
-            # capability bit rules out stress are never probed.
             stress_value, stress_timestamp = await self._async_stress_reading(
                 conn, enabled=supports_stress is not False
             )
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before the HRV read re-acquires it.
+        await asyncio.sleep(0)
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
 
-            # The HRV history log rides the same 30-min slot grid, and when
-            # the ring's all-day HRV monitoring is on its newest sample is
-            # the freshest HRV the ring has - so it also feeds the HRV
-            # sensor, with the Read HRV button reading kept only while it is
-            # newer (see the coordinator's overlay precedence). Rings whose
-            # capability bit says they have no HRV are never probed.
+        # The HRV history log rides the same 30-min slot grid, and when
+        # the ring's all-day HRV monitoring is on its newest sample is
+        # the freshest HRV the ring has - so it also feeds the HRV
+        # sensor, with the Read HRV button reading kept only while it is
+        # newer (see the coordinator's overlay precedence). Rings whose
+        # capability bit says they have no HRV are never probed.
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             hrv_value, hrv_timestamp, hrv_entries = await self._async_hrv_reading(
                 conn, enabled=supports_hrv is not False
             )
-
         timings["group3a_stress+hrv"] = time.monotonic() - _group_start
         LOGGER.debug(
             "Colmi ring %s poll group3a_stress+hrv took %.2fs",
@@ -3702,36 +3711,44 @@ class ColmiRingApiClient:
         # --- Group 3b: temperature + sleep history (big-data channel) ---------
         # These are the slowest commands in the poll: fragmented across BLE
         # notifications with CRC validation, up to 6s first-frame timeout each.
-        # Splitting them from group 3a halves the worst-case lock hold.
+        # Splitting them from group 3a halves the worst-case lock hold. Each
+        # read also gets its own acquire and a yield check between them, so a
+        # user transaction arriving mid-group waits out at most one big-data
+        # read instead of both.
         _group_start = time.monotonic()
+        # Skin temperature rides the big-data channel on the same 30-min
+        # slot grid, so it is re-read at most once per slot; its newest
+        # sample feeds the skin-temperature sensor. Rings whose capability
+        # bit rules out temperature are never probed.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
-            # Skin temperature rides the big-data channel on the same 30-min
-            # slot grid, so it is re-read at most once per slot; its newest
-            # sample feeds the skin-temperature sensor. Rings whose capability
-            # bit rules out temperature are never probed.
             (
                 temperature_value,
                 temperature_timestamp,
             ) = await self._async_temperature_reading(
                 conn, enabled=supports_temperature is not False
             )
+        # Yield to the event loop so a waiting user transaction can acquire
+        # the lock before the sleep read re-acquires it.
+        await asyncio.sleep(0)
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
 
-            # The sleep log rides the big-data channel and grows one five-minute
-            # stage at a time while a night is in progress, so it is re-read at
-            # most once per slot and the newest recorded stage is reported in
-            # between. Rings whose capability bit rules out per-stage sleep are
-            # never probed. A ring off the finger or on the charger reports the
-            # stage unknown: we cannot tell whether the wearer is asleep
-            # elsewhere or simply away, so we do not guess from the cached log.
-            # A fresh step bin over threshold also forces ``awake``: walking is
-            # inconsistent with sleep even before the ring records the change.
+        # The sleep log rides the big-data channel and grows one five-minute
+        # stage at a time while a night is in progress, so it is re-read at
+        # most once per slot and the newest recorded stage is reported in
+        # between. Rings whose capability bit rules out per-stage sleep are
+        # never probed. A ring off the finger or on the charger reports the
+        # stage unknown: we cannot tell whether the wearer is asleep
+        # elsewhere or simply away, so we do not guess from the cached log.
+        # A fresh step bin over threshold also forces ``awake``: walking is
+        # inconsistent with sleep even before the ring records the change.
+        async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             sleep_stage, sleep_stage_timestamp = await self._async_sleep_reading(
                 conn,
                 enabled=supports_sleep is not False,
                 off_wrist=bool(battery_charging) or bool(hr_zero_reading),
                 sport_bins=sport_bins,
             )
-
         timings["group3b_temp+sleep"] = time.monotonic() - _group_start
         LOGGER.debug(
             "Colmi ring %s poll group3b_temp+sleep took %.2fs",
