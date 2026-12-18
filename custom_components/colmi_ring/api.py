@@ -3182,9 +3182,68 @@ class ColmiRingApiClient:
             self._config_read_at is None
             or _poll_start - self._config_read_at >= SETTINGS_RECONCILE_S
         )
+        # Build the poll's result dict from the variables populated so far.
+        # Every group boundary can yield to a waiting user transaction (and a
+        # fast/doorbell poll stops after group 2), so this is called from each
+        # exit point; the groups that have not run yet contribute their None /
+        # empty initial values, which the coordinator merges into last-known
+        # data. ``full`` selects whether the history keys carry the values the
+        # groups produced (a complete poll) or None (a partial one).
+        def _poll_result(*, full: bool) -> dict[str, Any]:
+            return {
+                "heart_rate": heart_rate,
+                "heart_rate_timestamp": heart_rate_timestamp,
+                "hr_zero_reading": hr_zero_reading,
+                "hr_settings": settings,
+                "supports_hrv": supports_hrv,
+                "battery_level": battery_level,
+                "battery_charging": battery_charging,
+                "steps": steps_total,
+                "distance": distance_total,
+                "calories": calories_total,
+                "stress": stress_value if full else None,
+                "stress_timestamp": stress_timestamp if full else None,
+                "hrv": hrv_value if full else None,
+                "hrv_timestamp": hrv_timestamp if full else None,
+                "hrv_monitoring": hrv_monitoring,
+                "stress_monitoring": stress_monitoring,
+                "supports_stress": supports_stress,
+                "supports_temperature": supports_temperature,
+                "skin_temperature": temperature_value if full else None,
+                "skin_temperature_timestamp": temperature_timestamp if full else None,
+                "temperature_monitoring": temperature_monitoring,
+                "supports_blood_oxygen": supports_blood_oxygen,
+                "spo2_monitoring": spo2_monitoring,
+                "supports_sleep": supports_sleep,
+                "sleep_stage": sleep_stage if full else None,
+                "sleep_stage_timestamp": sleep_stage_timestamp if full else None,
+                "hrv_entries": hrv_entries if full else [],
+                "hr_entries": hr_entries,
+                "sport_bins": sport_bins,
+                "prev_day": prev_day if full else None,
+            }
+
+        # Yield to a human-initiated transaction waiting for the tx lock: the
+        # poll stops at the first boundary where one is queued, so the user's
+        # action lands after at most the group already in flight instead of
+        # competing with a poll that keeps running. Checked before every group
+        # (including group 1) and after group 2 for the fast/doorbell path.
+        def _yield_to_user(reason: str) -> dict[str, Any]:
+            LOGGER.debug(
+                "Colmi ring %s poll complete (%s) in %.2fs (%s);"
+                " skipping remaining groups",
+                self._ring_address,
+                reason,
+                time.monotonic() - _poll_start,
+                ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
+            )
+            return _poll_result(full=False)
+
         # --- Group 1: quick queries + clock sync + capability bitmap ---------
         # Set-time must come before any log read (the ring indexes logs by its
         # own clock). The capability reply gates which subsequent groups run.
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
         _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             if self._pipeline_poll:
@@ -3595,47 +3654,7 @@ class ColmiRingApiClient:
         # missed cycle costs no meaningful freshness, and the coordinator
         # merges partial results into last-known data.
         if fast or self._link.user_waiting:
-            reason = "doorbell" if fast else "user transaction waiting"
-            LOGGER.debug(
-                "Colmi ring %s poll complete (%s) in %.2fs"
-                " (%s); skipping history groups",
-                self._ring_address,
-                reason,
-                time.monotonic() - _poll_start,
-                ", ".join(f"{name}={secs:.2f}s" for name, secs in timings.items()),
-            )
-            return {
-                "heart_rate": heart_rate,
-                "heart_rate_timestamp": heart_rate_timestamp,
-                "hr_zero_reading": hr_zero_reading,
-                "hr_settings": settings,
-                "supports_hrv": supports_hrv,
-                "battery_level": battery_level,
-                "battery_charging": battery_charging,
-                "steps": steps_total,
-                "distance": distance_total,
-                "calories": calories_total,
-                "stress": None,
-                "stress_timestamp": None,
-                "hrv": None,
-                "hrv_timestamp": None,
-                "hrv_monitoring": hrv_monitoring,
-                "stress_monitoring": stress_monitoring,
-                "supports_stress": supports_stress,
-                "supports_temperature": supports_temperature,
-                "skin_temperature": None,
-                "skin_temperature_timestamp": None,
-                "temperature_monitoring": temperature_monitoring,
-                "supports_blood_oxygen": supports_blood_oxygen,
-                "spo2_monitoring": spo2_monitoring,
-                "supports_sleep": supports_sleep,
-                "sleep_stage": None,
-                "sleep_stage_timestamp": None,
-                "hrv_entries": [],
-                "hr_entries": hr_entries,
-                "sport_bins": sport_bins,
-                "prev_day": None,
-            }
+            return _yield_to_user("doorbell" if fast else "user transaction waiting")
 
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for group 3a.
@@ -3677,6 +3696,8 @@ class ColmiRingApiClient:
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the slow big-data reads.
         await asyncio.sleep(0)
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
 
         # --- Group 3b: temperature + sleep history (big-data channel) ---------
         # These are the slowest commands in the poll: fragmented across BLE
@@ -3721,6 +3742,8 @@ class ColmiRingApiClient:
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for the backfill extension.
         await asyncio.sleep(0)
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
 
         # --- Group 4: previous-day backfill extension -------------------------
         # Yesterday's ring logs extend the backfill time series only;
@@ -3759,46 +3782,7 @@ class ColmiRingApiClient:
             _waits_max,
         )
 
-        return {
-            "heart_rate": heart_rate,
-            "heart_rate_timestamp": heart_rate_timestamp,
-            "hr_zero_reading": hr_zero_reading,
-            "hr_settings": settings,
-            "supports_hrv": supports_hrv,
-            "battery_level": battery_level,
-            "battery_charging": battery_charging,
-            "steps": steps_total,
-            "distance": distance_total,
-            "calories": calories_total,
-            "stress": stress_value,
-            "stress_timestamp": stress_timestamp,
-            "hrv": hrv_value,
-            "hrv_timestamp": hrv_timestamp,
-            "hrv_monitoring": hrv_monitoring,
-            "stress_monitoring": stress_monitoring,
-            "supports_stress": supports_stress,
-            "supports_temperature": supports_temperature,
-            "skin_temperature": temperature_value,
-            "skin_temperature_timestamp": temperature_timestamp,
-            "temperature_monitoring": temperature_monitoring,
-            "supports_blood_oxygen": supports_blood_oxygen,
-            "spo2_monitoring": spo2_monitoring,
-            "supports_sleep": supports_sleep,
-            # The sleep stage the sleeper is in right now (label), or None.
-            "sleep_stage": sleep_stage,
-            # Wall-clock time this stage value was produced, so the coordinator
-            # can drop it to unknown once the ring has been unreachable long
-            # enough that a cached stage can no longer be "now" (see the sleep
-            # staleness gate in the sensor/coordinator).
-            "sleep_stage_timestamp": sleep_stage_timestamp,
-            # Whole-day (timestamp, ms) series for the backfill manager.
-            "hrv_entries": hrv_entries,
-            "hr_entries": hr_entries,
-            "sport_bins": sport_bins,
-            # ISO date of a previous-day log query the ring ANSWERED this
-            # poll (None when not requested or not answered).
-            "prev_day": prev_day,
-        }
+        return _poll_result(full=True)
 
     async def _async_stress_reading(
         self, conn: _RingConnection, *, enabled: bool = True

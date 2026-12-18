@@ -405,13 +405,14 @@ def test_fast_poll_skips_history_groups() -> None:
         assert result[key] is None, f"fast poll left a non-None {key}"
 
 
-def test_poll_skips_history_when_user_waiting() -> None:
-    """A scheduled poll that sees a queued user transaction skips history.
+def test_poll_skips_entirely_when_user_waiting_before_group1() -> None:
+    """A poll that starts while a user transaction is queued runs no groups.
 
-    This is the user-priority yield: while a button press / settings write is
-    waiting for the tx lock (link.user_waiting), the poll must stop after its
-    quick groups so the user transaction lands promptly, exactly like the fast
-    (doorbell) poll. The history commands must not be issued.
+    The user-priority yield checks the flag before *every* group, including
+    group 1, so a poll that begins while a button press / settings write is
+    waiting for the tx lock (link.user_waiting) issues no commands at all and
+    returns the all-None partial shape. The next scheduled poll refreshes the
+    data; the user's transaction lands without competing with the poll.
     """
     conn = _FakeConn()
     client = _make_client(conn, user_waiting=True)
@@ -420,18 +421,17 @@ def test_poll_skips_history_when_user_waiting() -> None:
         client.async_get_data(fast=False)
     )
 
-    # Group 1 + 2 quick commands ran...
-    assert "battery" in conn.commands
-    assert "hr_log" in conn.commands
-    # ...and the history reads did not, even though fast=False.
-    history_cmds = {"stress", "hrv_history", "temperature", "sleep"}
-    assert not (history_cmds & set(conn.commands)), (
-        f"poll yielded to a user transaction but still ran history: {conn.commands}"
+    # No group ran: not even the quick group-1 commands.
+    assert conn.commands == [], (
+        f"poll yielded before group 1 but still issued: {conn.commands}"
     )
-    # Live values present; history keys None, same shape as the fast poll.
-    assert result["battery_level"] == 80
+    # Every value is the partial shape's None / empty default.
+    assert result["battery_level"] is None
+    assert result["heart_rate"] is None
     for key in ("stress", "hrv", "skin_temperature", "sleep_stage", "prev_day"):
         assert result[key] is None, f"user-waiting poll left a non-None {key}"
+    assert result["hr_entries"] == []
+    assert result["sport_bins"] == []
 
 
 def test_full_poll_includes_history_keys() -> None:
