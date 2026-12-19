@@ -53,6 +53,10 @@
         "legacy_bus_event_triggers": {
             "title": "Automations use removed Colmi Ring event types",
             "description": "Colmi Ring release 0.8.0 removed event types used by these automations: {automations}. Migrate them to modern event entities. See release notes for examples: https://github.com/DavidWAbrahams/ha-colmi-ble/releases/tag/v0.8.0"
+        },
+        "proxy_without_area": {
+            "title": "Bluetooth proxy has no Area assigned",
+            "description": "These bluetooth proxies have heard the ring but are not assigned to an Area (room), so the Colmi Ring Area sensor cannot report which room the ring is in: {proxies}. Assign each proxy to an Area in Settings > Devices & Services (the proxy's device page, or the Bluetooth integration's proxies page). The ring inherits the Area of whichever proxy is closest."
         }
     }
 }

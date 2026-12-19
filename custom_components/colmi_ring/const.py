@@ -110,6 +110,15 @@ DEFAULT_PROXIMITY_VOTE_MARGIN = 2
 # A sample older than this is dropped even if the pool has room: a ring
 # that left the house must not keep its last room credited forever.
 PROXIMITY_MAX_AGE_S = 300.0
+# Challenger freshness: a proxy may only take the credit away from the
+# incumbent when its own newest sighting is fresher than this. The same
+# advertisement reaches two proxies slightly offset in time (radio +
+# WiFi-reporting latency), so a lagging proxy's stale-but-strong sample
+# must not win a handover purely because the incumbent's copy aged out
+# first. Well under PROXIMITY_MAX_AGE_S (which bounds presence) and
+# comfortably over realistic inter-proxy skew. The incumbent is exempt:
+# coasting on older evidence is fine, *initiating* a move is not.
+PROXIMITY_CHALLENGE_MAX_AGE_S = 5.0
 # Sane RSSI bounds (dBm) for trusting a sample's level. Bleak types rssi
 # as "int | None"; ESP32 controllers report 127 (0x7F) as "no
 # measurement" and some stacks hand over 0 or positive junk. A ring on a
@@ -201,6 +210,11 @@ LEGACY_TRIGGERS_ISSUE_ID = "legacy_bus_event_triggers"
 LEGACY_TRIGGERS_LEARN_MORE_URL = (
     "https://github.com/DavidWAbrahams/ha-colmi-ble/releases/tag/v0.8.0"
 )
+
+# Repair raised when a bluetooth proxy that could claim the ring has no Area
+# assigned (see proximity_repairs.py): without an area the Area sensor can only
+# report the proxy's name, so room presence degrades to "which radio heard it".
+PROXY_WITHOUT_AREA_ISSUE_ID = "proxy_without_area"
 
 # The two sessions refuse each other with these (see MotionManager): RAW mode
 # takes the accelerometer for itself and silences the ring's camera-gesture

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, ClassVar
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -241,8 +242,15 @@ async def async_setup_entry(
             ColmiRingLastSeenSensor(coordinator=coordinator),
             ColmiRingLastSeenBySensor(hass, coordinator=coordinator),
             ColmiRingSignalStrengthSensor(coordinator=coordinator),
+            ColmiRingAreaSensor(coordinator=coordinator),
+            ColmiRingAreaLastSeenSensor(coordinator=coordinator),
         ]
     )
+    # The Floor sensor only means something on an install that actually groups
+    # its areas into floors; without any floor the entity would sit permanently
+    # unknown, so it is created only when the current area resolves a floor.
+    if coordinator.last_seen_area is not None and coordinator.last_seen_area.floor_id:
+        async_add_entities([ColmiRingFloorSensor(coordinator=coordinator)])
     # The accelerometer sensors only have data while the RAW stream is on, which
     # is up to the user to switch on. Yucheng rings have no motion manager at
     # all, so they are gated out.
@@ -573,6 +581,154 @@ class ColmiRingSignalStrengthSensor(ColmiRingEntity, SensorEntity):
     def native_value(self) -> int | None:
         """dBm of the credited proxy's most recent hearing of the ring."""
         return self.coordinator.last_seen_rssi
+
+
+class ColmiRingSeenSensorBase(ColmiRingEntity, SensorEntity):
+    """
+    Shared plumbing for the proximity sensors that repaint on a seen event.
+
+    The Area/Floor sensors and the Last Seen by sensor all read the credited
+    proxy's registry data, so they all want the same thing: subscribe to the
+    coordinator's seen signal once registered, and repaint whenever it fires
+    (which includes a registry change, see async_start_area_tracking).
+    """
+
+    _attr_has_entity_name = True
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to the (throttled) seen signal once fully added."""
+        await super().async_added_to_hass()
+        # Subscribed here rather than in __init__: a seen event can fire from
+        # the bluetooth scanner at any moment, and writing state before the
+        # entity is registered would raise.
+        self.async_on_remove(self.coordinator.add_seen_listener(self._repaint))
+
+
+class ColmiRingAreaSensor(ColmiRingSeenSensorBase):
+    """
+    Which room the ring is in: the Area of the proxy credited with hearing it.
+
+    This is the Home Assistant-native answer to "what room is the ring in":
+    the user assigns each bluetooth proxy to an Area once in HA's own UI, and
+    the ring inherits that Area through the proxy the proximity vote credits.
+    The state is the Area's name; the Area's ``area_id`` (and the floor id,
+    when the area belongs to one) are exposed as attributes so automations and
+    templates key on the stable id rather than the display name.
+
+    Deliberately a plain text sensor rather than ``SensorDeviceClass.ENUM``:
+    the set of areas is dynamic (the user can add rooms at any time) and
+    ENUM's contract requires a static ``options`` list, which would go stale.
+
+    When the credited proxy has no Area assigned the state is ``None`` and the
+    ``seen_by`` attribute still names the proxy, so nothing is silently lost;
+    the ``proxy_without_area`` repair is what tells the user to fix it.
+    """
+
+    _attr_name = "Area"
+    _attr_icon = "mdi:land-plots-marker"
+
+    def __init__(self, coordinator: ColmiRingDataUpdateCoordinator) -> None:
+        """Name and unique-id the Area sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_area"
+
+    @property
+    def native_value(self) -> str | None:
+        """Name of the area the credited proxy stands for, None until known."""
+        area = self.coordinator.last_seen_area
+        return area.name if area is not None else None
+
+    @property
+    def icon(self) -> str:
+        """The area's own icon when it has one, else the room default."""
+        area = self.coordinator.last_seen_area
+        if area is not None and area.icon:
+            return area.icon
+        return self._attr_icon
+
+    @property
+    def available(self) -> bool:
+        """Unknown until the ring has been heard by a proxy."""
+        return self.coordinator.last_seen_source is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose the stable area/floor ids and the proxy that decided them."""
+        area = self.coordinator.last_seen_area
+        if area is None:
+            return {"source": self.coordinator.last_seen_source}
+        return {
+            "area_id": area.area_id,
+            "floor_id": area.floor_id,
+            "source": area.source,
+        }
+
+
+class ColmiRingFloorSensor(ColmiRingSeenSensorBase):
+    """
+    Which floor the ring is on, from its current Area's floor.
+
+    Follows HA's floor registry: an Area belongs to a Floor, so once the Area
+    sensor resolves, the floor comes along for free. Created only on installs
+    that group areas into floors (see async_setup_entry), so installs without
+    floors never see a permanently-unknown entity.
+    """
+
+    _attr_name = "Floor"
+    _attr_icon = "mdi:selection-marker"
+
+    def __init__(self, coordinator: ColmiRingDataUpdateCoordinator) -> None:
+        """Name and unique-id the Floor sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_floor"
+
+    @property
+    def native_value(self) -> str | None:
+        """Name of the floor of the ring's current area, None when unresolvable."""
+        area = self.coordinator.last_seen_area
+        return area.floor_name if area is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Expose the floor id and level alongside the name."""
+        area = self.coordinator.last_seen_area
+        if area is None:
+            return {}
+        return {"floor_id": area.floor_id, "floor_level": area.floor_level}
+
+
+class ColmiRingAreaLastSeenSensor(ColmiRingSeenSensorBase, RestoreSensor):
+    """
+    The last room the ring was credited with, sticky across restarts.
+
+    Where the Area sensor goes ``None`` the moment the credited proxy loses its
+    area (a handover to an area-less proxy, or the ring going quiet), this one
+    keeps the last non-empty area name. That is what an automation wants for
+    "the ring left the Kitchen" logic: a value that does not blink to unknown
+    on every gap. Restored from the recorder on startup so a restart does not
+    fire spurious state transitions.
+    """
+
+    _attr_name = "Area Last Seen"
+    _attr_icon = "mdi:history"
+
+    def __init__(self, coordinator: ColmiRingDataUpdateCoordinator) -> None:
+        """Name and unique-id the Area Last Seen sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.config_entry.entry_id}_area_last_seen"
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the persisted area name, then adopt the live value."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_value is not None:
+            self._attr_native_value = str(last.native_value)
+            self.coordinator.area_last_seen = str(last.native_value)
+
+    @property
+    def native_value(self) -> str | None:
+        """The last non-empty area name the ring was credited with."""
+        return self.coordinator.area_last_seen
 
 
 class ColmiRingAccelerometerSensor(ColmiRingEntity, SensorEntity):

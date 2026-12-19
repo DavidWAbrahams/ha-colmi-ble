@@ -1,0 +1,326 @@
+"""
+Tests for the Bermuda-inspired proximity additions.
+
+Covers the pieces added for plans/bermuda-learnings.md:
+
+- the challenger freshness guard in the top-K vote (D),
+- ``recent_sources`` used by the area-less-proxy repair (B),
+- ``find_proxies_without_area`` / ``async_check_proxies_without_area`` (B),
+- the proxy -> Area resolver in ``proximity`` (A/G plumbing),
+- the Area sensor's state selection (A).
+
+The coordinator and entities are built with ``__new__`` plus the few attributes
+each tested path actually reads, so the tests exercise the real methods without
+the HA runtime (which conftest stubs away).
+"""
+
+from __future__ import annotations
+
+import time
+from collections import deque
+from types import SimpleNamespace
+
+import pytest
+
+from custom_components.colmi_ring import coordinator as coordinator_module
+from custom_components.colmi_ring import proximity, proximity_repairs
+from custom_components.colmi_ring.const import (
+    CONF_PROXIMITY_SAMPLES_N,
+    CONF_PROXIMITY_TOP_K,
+    CONF_PROXIMITY_VOTE_MARGIN,
+    DOMAIN,
+    PROXIMITY_CHALLENGE_MAX_AGE_S,
+    PROXY_WITHOUT_AREA_ISSUE_ID,
+)
+from custom_components.colmi_ring.coordinator import (
+    ColmiRingDataUpdateCoordinator,
+    _Sighting,
+)
+from custom_components.colmi_ring.proximity import ProxyArea
+
+# The recorder stub conftest installed for homeassistant.helpers.issue_registry.
+_issue_mod = __import__("sys").modules["homeassistant.helpers.issue_registry"]
+
+
+# ---------------------------------------------------------------------------
+# Coordinator fixture: the real methods over hand-set attributes.
+# ---------------------------------------------------------------------------
+
+
+def _make_coordinator(sightings, options=None, last_seen_source=None):
+    """A real coordinator object with only the state the vote path touches."""
+    coord = ColmiRingDataUpdateCoordinator.__new__(ColmiRingDataUpdateCoordinator)
+    coord._sightings = deque(sightings)
+    coord.last_seen_source = last_seen_source
+    coord.last_seen_rssi = None
+    coord.config_entry = SimpleNamespace(
+        options=options
+        or {
+            CONF_PROXIMITY_SAMPLES_N: 45,
+            CONF_PROXIMITY_TOP_K: 12,
+            CONF_PROXIMITY_VOTE_MARGIN: 0,
+        }
+    )
+    return coord
+
+
+def _pool(source, count, *, now, age_each=0.0, signal=-50):
+    """``count`` chronological (oldest-first) sightings from ``source``.
+
+    The newest sighting sits at ``now - age_each`` (the last element), each
+    earlier one 1 s older - matching the sightings deque's chronological
+    order, which ``newest_when_of`` scans from the end.
+    """
+    return [
+        _Sighting(when=now - age_each - (count - 1 - i), source=source, signal=signal)
+        for i in range(count)
+    ]
+
+
+class TestChallengeFreshnessGuard:
+    """D: a challenger may only unseat the incumbent on fresh evidence."""
+
+    def test_stale_challenger_cannot_win(self):
+        now = time.monotonic()
+        # Incumbent A holds 4 slots; challenger B has 6 but all of them are
+        # older than PROXIMITY_CHALLENGE_MAX_AGE_S (dual-report lag: B's
+        # copies simply aged out here before A's did).
+        sightings = _pool("A", 4, now=now, signal=-60)
+        sightings += _pool(
+            "B", 6, now=now, age_each=PROXIMITY_CHALLENGE_MAX_AGE_S + 10, signal=-50
+        )
+        coord = _make_coordinator(sightings, last_seen_source="A")
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "A"
+
+    def test_fresh_challenger_wins(self):
+        now = time.monotonic()
+        sightings = _pool("A", 4, now=now, signal=-60)
+        sightings += _pool("B", 6, now=now, age_each=1.0, signal=-50)
+        coord = _make_coordinator(sightings, last_seen_source="A")
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "B"
+
+    def test_exactly_at_limit_is_fresh(self):
+        now = time.monotonic()
+        sightings = _pool("A", 4, now=now, signal=-60)
+        sightings += _pool(
+            "B", 6, now=now, age_each=PROXIMITY_CHALLENGE_MAX_AGE_S, signal=-50
+        )
+        coord = _make_coordinator(sightings, last_seen_source="A")
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "B"
+
+    def test_incumbent_coasts_on_stale_evidence(self):
+        # The incumbent is exempt: even the freshest sighting in the pool
+        # being the incumbent's stale copy must not evict it on its own.
+        now = time.monotonic()
+        sightings = _pool(
+            "A", 8, now=now, age_each=PROXIMITY_CHALLENGE_MAX_AGE_S + 60, signal=-50
+        )
+        coord = _make_coordinator(sightings, last_seen_source="A")
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "A"
+
+
+class TestRecentSources:
+    def test_dedupes_in_sighting_order(self):
+        coord = _make_coordinator(
+            [
+                _Sighting(when=1.0, source="AA", signal=None),
+                _Sighting(when=2.0, source="BB", signal=None),
+                _Sighting(when=3.0, source="AA", signal=None),
+            ]
+        )
+        assert coord.recent_sources() == ["AA", "BB"]
+
+
+# ---------------------------------------------------------------------------
+# B: the area-less-proxy repair.
+# ---------------------------------------------------------------------------
+
+
+class _FakeDevice:
+    def __init__(self, area_id, name="Proxy"):
+        self.area_id = area_id
+        self.name = name
+        self.name_by_user = None
+
+
+def _fake_lookup(devices):
+    return lambda hass, source: devices.get(source)
+
+
+def _reset_recorder():
+    recorder = getattr(_issue_mod, "_recorder", None)
+    assert recorder is not None, "conftest did not install the issue recorder"
+    recorder.reset()
+    return recorder
+
+
+def test_find_proxies_without_area_reports_only_area_less_registered(monkeypatch):
+    devices = {
+        "AA": _FakeDevice(None, "Hallway"),
+        "BB": _FakeDevice("kitchen", "Kitchen"),
+    }
+    lookup = _fake_lookup(devices)
+    monkeypatch.setattr(proximity_repairs, "find_proxy_device", lookup)
+    # proxy_name() resolves the lookup inside proximity's own namespace.
+    monkeypatch.setattr(proximity, "find_proxy_device", lookup)
+    coord = _make_coordinator([], last_seen_source="AA")
+    coord.recent_sources = lambda: ["AA", "BB", "CC"]  # CC unregistered
+    assert proximity_repairs.find_proxies_without_area(None, coord) == ["Hallway"]
+
+
+def test_repair_raised_and_cleared(monkeypatch):
+    recorder = _reset_recorder()
+    coord = _make_coordinator([], last_seen_source=None)
+    coord.recent_sources = list
+    monkeypatch.setattr(
+        proximity_repairs, "find_proxies_without_area", lambda hass, c: ["Hallway"]
+    )
+    proximity_repairs.async_check_proxies_without_area(None, coord)
+    assert recorder.created
+    assert recorder.created[-1]["issue_id"] == PROXY_WITHOUT_AREA_ISSUE_ID
+    assert recorder.created[-1]["domain"] == DOMAIN
+    assert "Hallway" in recorder.created[-1]["translation_placeholders"]["proxies"]
+
+    monkeypatch.setattr(
+        proximity_repairs, "find_proxies_without_area", lambda hass, c: []
+    )
+    proximity_repairs.async_check_proxies_without_area(None, coord)
+    assert (DOMAIN, PROXY_WITHOUT_AREA_ISSUE_ID) in recorder.deleted
+
+
+# ---------------------------------------------------------------------------
+# A/G: the proxy -> Area resolver.
+# ---------------------------------------------------------------------------
+
+
+class _FakeAreaReg:
+    def __init__(self, areas):
+        self._areas = areas
+
+    def async_get_area(self, area_id):
+        return self._areas.get(area_id)
+
+
+class _FakeFloorReg:
+    def __init__(self, floors):
+        self._floors = floors
+
+    def async_get_floor(self, floor_id):
+        return self._floors.get(floor_id)
+
+
+def test_resolve_proxy_area_full_walk(monkeypatch):
+    monkeypatch.setattr(
+        proximity, "find_proxy_device", lambda hass, src: _FakeDevice("kitchen")
+    )
+    monkeypatch.setattr(
+        proximity.ar,
+        "async_get",
+        lambda hass: _FakeAreaReg(
+            {
+                "kitchen": SimpleNamespace(
+                    area_id="kitchen", name="Kitchen", icon="mdi:fridge", floor_id="g"
+                )
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        proximity.fr,
+        "async_get",
+        lambda hass: _FakeFloorReg({"g": SimpleNamespace(name="Ground", level=0)}),
+    )
+    resolved = proximity.resolve_proxy_area(None, "AA:BB")
+    assert resolved is not None
+    assert (resolved.name, resolved.area_id, resolved.icon) == (
+        "Kitchen",
+        "kitchen",
+        "mdi:fridge",
+    )
+    assert (resolved.floor_name, resolved.floor_level) == ("Ground", 0)
+
+
+def test_resolve_proxy_area_registered_but_arealess(monkeypatch):
+    monkeypatch.setattr(
+        proximity, "find_proxy_device", lambda hass, src: _FakeDevice(None)
+    )
+    resolved = proximity.resolve_proxy_area(None, "AA:BB")
+    assert resolved is not None
+    assert resolved.name is None
+    assert resolved.area_id is None
+
+
+def test_resolve_proxy_area_unknown_proxy(monkeypatch):
+    monkeypatch.setattr(proximity, "find_proxy_device", lambda hass, src: None)
+    assert proximity.resolve_proxy_area(None, "AA:BB") is None
+
+
+# ---------------------------------------------------------------------------
+# A/G: coordinator area resolution (what the Area/Floor sensors read).
+# ---------------------------------------------------------------------------
+
+
+def _make_area_coord(source):
+    coord = ColmiRingDataUpdateCoordinator.__new__(ColmiRingDataUpdateCoordinator)
+    coord.last_seen_source = source
+    coord.last_seen_area = None
+    coord.area_last_seen = None
+    coord.hass = None
+    coord._sightings = deque()
+    return coord
+
+
+def test_resolve_area_sets_state_and_sticky_last_seen(monkeypatch):
+    resolved = ProxyArea(
+        source="AA",
+        name="Kitchen",
+        area_id="kitchen",
+        icon="mdi:fridge",
+        floor_id="g",
+        floor_name="Ground",
+        floor_level=0,
+    )
+    monkeypatch.setattr(
+        coordinator_module, "resolve_proxy_area", lambda hass, src: resolved
+    )
+    monkeypatch.setattr(
+        coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
+    )
+    coord = _make_area_coord("AA")
+    coord._async_resolve_area()
+    assert coord.last_seen_area is resolved
+    assert coord.area_last_seen == "Kitchen"
+
+
+def test_resolve_area_keeps_sticky_last_seen_when_arealess(monkeypatch):
+    # A handover to an area-less proxy must not clear the sticky last-seen name.
+    monkeypatch.setattr(
+        coordinator_module,
+        "resolve_proxy_area",
+        lambda hass, src: ProxyArea(source="BB", name=None, area_id=None, icon=None),
+    )
+    monkeypatch.setattr(
+        coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
+    )
+    coord = _make_area_coord("BB")
+    coord.area_last_seen = "Kitchen"
+    coord._async_resolve_area()
+    assert coord.last_seen_area is not None
+    assert coord.last_seen_area.name is None
+    assert coord.area_last_seen == "Kitchen"
+
+
+def test_resolve_area_no_source(monkeypatch):
+    monkeypatch.setattr(
+        coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
+    )
+    coord = _make_area_coord(None)
+    coord._async_resolve_area()
+    assert coord.last_seen_area is None
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])

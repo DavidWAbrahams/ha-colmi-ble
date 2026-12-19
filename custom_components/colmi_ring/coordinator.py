@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers import area_registry as area_registry_helper
+from homeassistant.helpers import device_registry as device_registry_helper
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -33,6 +35,7 @@ from .const import (
     DEFAULT_YCBT_MONITOR_INTERVAL,
     FAMILY_YCBT,
     LOGGER,
+    PROXIMITY_CHALLENGE_MAX_AGE_S,
     PROXIMITY_MAX_AGE_S,
     PROXIMITY_RSSI_CEIL_DB,
     PROXIMITY_RSSI_FLOOR_DB,
@@ -42,12 +45,18 @@ from .const import (
     clamp_ycbt_monitor_interval,
 )
 
+# Runtime imports (not under TYPE_CHECKING): proximity/proximity_repairs only
+# reference the coordinator under TYPE_CHECKING, so there is no real cycle.
+from .proximity import resolve_proxy_area
+from .proximity_repairs import async_check_proxies_without_area
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .backfill import BackfillManager
     from .data import ColmiRingConfigEntry
     from .motion_manager import MotionManager
+    from .proximity import ProxyArea
     from .touch_manager import TouchManager
 
 # Returned by _async_try_poll when the ring refused the poll because another
@@ -128,6 +137,13 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # is set (see ColmiRingEntity._watch_ring_busy).
         self.ring_busy: str | None = None
         self._busy_listeners: list[Callable[[str | None], None]] = []
+        # True while the client is mid-transaction with the ring over BLE:
+        # any command exchange in flight (including its wait for a reply or
+        # echo) or any exclusive session (the RAW motion stream). Stamped
+        # push-style by the clients' ``on_busy`` callbacks (see the
+        # Busy binary sensor) rather than polled.
+        self.link_busy = False
+        self._link_busy_listeners: list[Callable[[bool], None]] = []
         # Consecutive poll cycles in which every attempt failed; see
         # _TOLERATED_FAILED_CYCLES.
         self._failed_cycles = 0
@@ -144,6 +160,16 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # heard with a usable level - what the Signal Strength sensor
         # reports; None while no recent hearing by the winner carried one.
         self.last_seen_rssi: int | None = None
+        # The Area (and floor) of the proxy currently credited, resolved from
+        # the device/area registries when the credit is decided. Drives the
+        # Area, Floor and device_tracker entities. Re-resolved on every credit
+        # change and on a registry-change listener (an area rename or a proxy
+        # being assigned a room takes effect without waiting for the ring).
+        self.last_seen_area: ProxyArea | None = None
+        # Last non-empty area name the ring was credited with, kept so the
+        # Area Last Seen sensor survives a handover to an area-less proxy and
+        # is restored from the recorder after a restart.
+        self.area_last_seen: str | None = None
         # Every recent sighting of the ring (any proxy), oldest first, pruned
         # to the proximity pool on each advertisement (see _async_credit_proxy
         # for the age/size limits).
@@ -210,6 +236,8 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             credited_now = winner != self.last_seen_source
             self.last_seen_source = winner
             self.last_seen_rssi = score
+            if credited_now or self.last_seen_area is None:
+                self._async_resolve_area()
             if self._poll_skipped_absent:
                 # The ring is back: wake the poll schedule now rather than
                 # waiting out the current (possibly max-length) interval.
@@ -226,6 +254,59 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             return
         self.last_seen = seen
+        for listener in list(self._seen_listeners):
+            try:
+                listener(seen)
+            except Exception:  # noqa: BLE001
+                LOGGER.exception("Colmi ring seen-listener failed")
+
+    @callback
+    def _async_resolve_area(self) -> None:
+        """
+        Re-resolve the credited proxy's Area (and floor) from the registries.
+
+        Called when the credit changes, on startup, and whenever the device or
+        area registry changes (so renaming a room, or assigning a proxy to one,
+        reaches the entities without waiting for the ring's next advertisement).
+        Keeps ``area_last_seen`` sticky: an area name is only ever recorded, not
+        cleared, so the Area Last Seen entity survives a handover to an
+        area-less proxy.
+        """
+        source = self.last_seen_source
+        area = resolve_proxy_area(self.hass, source) if source else None
+        self.last_seen_area = area
+        if area is not None and area.name:
+            self.area_last_seen = area.name
+
+        # Cheap, deduped, and only meaningful once we know the proxies, so it
+        # runs alongside every area re-resolution (credit change or registry
+        # edit) rather than on a timer.
+        async_check_proxies_without_area(self.hass, self)
+
+    @callback
+    def async_start_area_tracking(self) -> None:
+        """
+        Resolve the area now and repaint on area/device registry changes.
+
+        Called by async_setup_entry after the first advertisement callback is
+        registered, so the Area/Floor/device_tracker entities are correct even
+        if the ring happens to be silent at startup.
+        """
+        self._async_resolve_area()
+        unsub_area = area_registry_helper.async_listen_area_registry_updates(
+            self.hass, self._async_on_registry_change
+        )
+        unsub_dev = device_registry_helper.async_listen(
+            self.hass, self._async_on_registry_change
+        )
+        self.config_entry.async_on_unload(unsub_area)
+        self.config_entry.async_on_unload(unsub_dev)
+
+    @callback
+    def _async_on_registry_change(self, _event: object) -> None:
+        """An area or device changed; re-resolve the credited proxy's area."""
+        self._async_resolve_area()
+        seen = self.last_seen or datetime.now(tz=UTC).replace(microsecond=0)
         for listener in list(self._seen_listeners):
             try:
                 listener(seen)
@@ -303,13 +384,28 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
                     return sighting.signal
             return None
 
+        def newest_when_of(source: str) -> float:
+            """Monotonic stamp of the source's newest sighting in the pool."""
+            for sighting in reversed(pool):
+                if sighting.source == source:
+                    return sighting.when
+            return 0.0
+
         current = self.last_seen_source
         if current in votes:
             incumbent_votes = votes[current]
+            # A challenger may only take the credit away (a handover) when its
+            # own newest sighting is fresh: the same advertisement reaches two
+            # proxies offset in time, so a lagging proxy must not win on a
+            # stale copy merely because the incumbent's aged out first. The
+            # incumbent is exempt - coasting on older evidence is allowed,
+            # initiating a move is not.
             contenders = [
                 (src, count)
                 for src, count in votes.items()
-                if src != current and count >= incumbent_votes + vote_margin
+                if src != current
+                and count >= incumbent_votes + vote_margin
+                and now - newest_when_of(src) <= PROXIMITY_CHALLENGE_MAX_AGE_S
             ]
             if not contenders:
                 return current, fresh_signal_of(current)
@@ -491,6 +587,39 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
                 # One bad listener must not strand the rest.
                 LOGGER.exception("Colmi ring busy-state listener failed")
 
+    def add_link_busy_listener(
+        self, listener: Callable[[bool], None]
+    ) -> Callable[[], None]:
+        """Learn when a BLE transaction starts or stops; returns an unsubscribe."""
+        self._link_busy_listeners.append(listener)
+        return lambda: self._remove_link_busy_listener(listener)
+
+    def _remove_link_busy_listener(self, listener: Callable[[bool], None]) -> None:
+        if listener in self._link_busy_listeners:
+            self._link_busy_listeners.remove(listener)
+
+    @callback
+    def async_set_link_busy(self, busy: bool) -> None:
+        """
+        Announce that a BLE transaction started (True) or ended (False).
+
+        Wired as the clients' ``on_busy`` callback: the Colmi ``SharedLink``
+        fires it around every transaction and exclusive lease, the Yucheng
+        client around each session's claim of the ring's single link. Runs on
+        the HA loop (both clients do all their I/O there), so listener
+        exceptions are contained the same way as the measurement ones.
+        """
+        busy = bool(busy)
+        if self.link_busy == busy:
+            return
+        self.link_busy = busy
+        for listener in list(self._link_busy_listeners):
+            try:
+                listener(busy)
+            except Exception:  # noqa: BLE001
+                # One bad listener must not strand the rest.
+                LOGGER.exception("Colmi ring link-busy listener failed")
+
     @callback
     def async_patch_preferences(self, **kwargs: Any) -> None:
         """
@@ -506,7 +635,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             return
         self.async_set_updated_data({**self.data, **kwargs})
 
-    @property
     def _is_ycbt(self) -> bool:
         """True when this entry's ring speaks the Yucheng YCBT protocol."""
         return self.config_entry.data.get(CONF_DEVICE_FAMILY) == FAMILY_YCBT
@@ -635,6 +763,32 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # Every attempt failed; the caller decides whether this cycle is the
         # one that finally reports the device unavailable.
         return None
+
+    @property
+    def ring_present(self) -> bool:
+        """
+        True when the ring is connected or heard advertising recently.
+
+        Public presence signal for the device_tracker entity: the inverse of
+        ``_ring_absent``, i.e. an open GATT link, or an advertisement within
+        PROXIMITY_MAX_AGE_S. Before the first sighting resolves this is False
+        (unknown reads as away), matching how the tracker should look on a
+        cold start.
+        """
+        return not self._ring_absent()
+
+    def recent_sources(self) -> list[str]:
+        """
+        Distinct proxy sources in the current sighting pool, in sighting order.
+
+        Used by the area-less-proxy repair: any proxy that is actively hearing
+        the ring is one the user should have assigned to a room, since it is a
+        candidate to win the credit and thus name the ring's Area.
+        """
+        seen: dict[str, None] = {}
+        for sighting in self._sightings:
+            seen.setdefault(sighting.source, None)
+        return list(seen)
 
     def _ring_absent(self) -> bool:
         """

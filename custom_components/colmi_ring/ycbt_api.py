@@ -294,12 +294,16 @@ class _YcbtConnection:
         purpose: str = "poll",
         monitor_interval_minutes: int = DEFAULT_YCBT_MONITOR_INTERVAL,
         on_seen: Callable[[], None] | None = None,
+        on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         self._hass = hass
         self._address = address
         # Invoked on every inbound notification (see the Colmi client's
         # _RingConnection for the contract); feeds last-seen tracking.
         self._on_seen = on_seen
+        # Announced when this connection claims / releases the ring's single
+        # link, so the "Busy" binary sensor can follow every transaction.
+        self._on_busy = on_busy
         self._lock = lock
         self._lock_wait_s = lock_wait_s
         self._purpose = purpose
@@ -358,6 +362,8 @@ class _YcbtConnection:
             if not self._lock.locked():
                 await self._lock.acquire()
                 self._locked = True
+                if self._on_busy is not None:
+                    self._on_busy(True)
                 return
             if time.monotonic() >= deadline:
                 msg = (
@@ -371,6 +377,8 @@ class _YcbtConnection:
         if self._locked and self._lock is not None:
             self._locked = False
             self._lock.release()
+            if self._on_busy is not None:
+                self._on_busy(False)
 
     async def _async_resolve_device(self) -> BLEDevice:
         from homeassistant.components.bluetooth import (  # noqa: PLC0415
@@ -682,17 +690,21 @@ class YcbtRingApiClient:
         ring_address: str,
         monitor_interval_minutes: int = DEFAULT_YCBT_MONITOR_INTERVAL,
         on_seen: Callable[[], None] | None = None,
+        on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         """
         Store the HA instance and ring address (no connection yet).
 
         ``on_seen`` reaches every inbound notification of every connection
         (see the Colmi client's _RingConnection for the contract); the setup
-        passes the coordinator's throttled last-seen tracker.
+        passes the coordinator's throttled last-seen tracker. ``on_busy`` is
+        announced as each session claims/releases the ring's single link, so
+        the "Busy" binary sensor can follow transactions without polling.
         """
         self._hass = hass
         self._ring_address = ring_address
         self._on_seen = on_seen
+        self._on_busy = on_busy
         # The number entity's current value, re-applied on every connect.
         self._monitor_interval = clamp_ycbt_monitor_interval(monitor_interval_minutes)
         # Every session to this ring goes through here (one central).
@@ -728,6 +740,17 @@ class YcbtRingApiClient:
         """
         return self._lock.locked()
 
+    @property
+    def busy(self) -> bool:
+        """
+        True while a transaction owns the ring's single link.
+
+        Same value as :attr:`connected` by construction (a link lives exactly
+        as long as its session), which is also exactly what the "Busy" binary
+        sensor reports: a session in flight, including its reply/echo waits.
+        """
+        return self._lock.locked()
+
     def _connection(self, purpose: str, lock_wait_s: float) -> _YcbtConnection:
         """A connection that holds the ring's single link for its whole life."""
         return _YcbtConnection(
@@ -738,6 +761,7 @@ class YcbtRingApiClient:
             purpose=purpose,
             monitor_interval_minutes=self._monitor_interval,
             on_seen=self._on_seen,
+            on_busy=self._on_busy,
         )
 
     # ------------------------------------------------------- watermarks

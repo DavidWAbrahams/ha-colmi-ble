@@ -9,6 +9,8 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
     BinarySensorEntityDescription,
 )
+from homeassistant.const import EntityCategory
+from homeassistant.core import callback
 
 from .const import CONF_DEVICE_FAMILY, FAMILY_COLMI, FAMILY_YCBT
 from .entity import ColmiRingEntity
@@ -39,6 +41,18 @@ ENTITY_DESCRIPTIONS = {
             name="Charging",
             device_class=BinarySensorDeviceClass.BATTERY_CHARGING,
         ),
+        # On while the integration is doing a transaction with the ring over
+        # BLE - any command exchange in flight (including the wait for a reply
+        # or echo) and any exclusive session (the RAW motion stream). Lets
+        # automations gate on it, and Conditional/Tile cards hide or disable
+        # the buttons while it is on. No device class: HA has none for "busy",
+        # and ``running`` would imply a machine rather than a link.
+        BinarySensorEntityDescription(
+            key="busy",
+            name="Busy",
+            icon="mdi:bluetooth-connect",
+            entity_category=EntityCategory.DIAGNOSTIC,
+        ),
     )
 }
 
@@ -65,6 +79,13 @@ async def async_setup_entry(
                 entity_description=ENTITY_DESCRIPTIONS["battery_charging"],
             )
         )
+    # Both protocol families transact over BLE, so the busy sensor is common.
+    entities.append(
+        ColmiRingBusyBinarySensor(
+            coordinator=coordinator,
+            entity_description=ENTITY_DESCRIPTIONS["busy"],
+        )
+    )
     async_add_entities(entities)
 
 
@@ -145,3 +166,50 @@ class ColmiRingBatteryChargingBinarySensor(ColmiRingEntity, BinarySensorEntity):
             return None
         charging = data.get("battery_charging")
         return None if charging is None else bool(charging)
+
+
+class ColmiRingBusyBinarySensor(ColmiRingEntity, BinarySensorEntity):
+    """
+    Link-transaction sensor.
+
+    On while the integration is doing a transaction with the ring over BLE:
+    any command exchange in flight - including the time spent waiting for a
+    reply or an echo - and any exclusive session such as the RAW motion
+    stream. The state is pushed by the clients (see
+    ``coordinator.async_set_link_busy``), so it flips the instant a
+    transaction starts and ends, independent of the poll cadence.
+
+    Users can gate automations on it, and use Conditional/Tile cards or
+    custom UI logic to hide or disable the ring's buttons while it is on.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: ColmiRingDataUpdateCoordinator,
+        entity_description: BinarySensorEntityDescription,
+    ) -> None:
+        """Initialize the binary sensor class."""
+        super().__init__(coordinator)
+        self.entity_description = entity_description
+        self._attr_unique_id = (
+            f"{coordinator.config_entry.entry_id}_{entity_description.key}"
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Repaint the instant a transaction starts or ends, not on poll."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.add_link_busy_listener(self._repaint_link_busy)
+        )
+
+    @callback
+    def _repaint_link_busy(self, _busy: bool) -> None:
+        """A transaction started or ended; write the new state now."""
+        self.async_write_ha_state()
+
+    @property
+    def is_on(self) -> bool:
+        """Return True while a BLE transaction with the ring is in flight."""
+        return self.coordinator.link_busy

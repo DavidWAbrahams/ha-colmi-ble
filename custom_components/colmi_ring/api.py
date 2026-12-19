@@ -831,7 +831,9 @@ class _RingConnection:
                 # INIT_SETTLE_S, assume it is ready anyway (older firmware,
                 # or the echo arrived while we were connecting).
                 try:
-                    await asyncio.wait_for(self._intro_echo.wait(), timeout=INIT_SETTLE_S)
+                    await asyncio.wait_for(
+                        self._intro_echo.wait(), timeout=INIT_SETTLE_S
+                    )
                     LOGGER.debug(
                         "Colmi ring %s acknowledged host introduction",
                         self._address,
@@ -1397,8 +1399,7 @@ class _RingConnection:
                 elapsed = time.monotonic() - sent_at
                 if elapsed > 2.0:
                     LOGGER.debug(
-                        "Colmi ring %s command 0x%02X answered in %.2fs"
-                        " (purpose=%s)",
+                        "Colmi ring %s command 0x%02X answered in %.2fs (purpose=%s)",
                         self._address,
                         cmd,
                         elapsed,
@@ -1487,9 +1488,7 @@ class _RingConnection:
                     cap = min(cap, time.monotonic() + short_reply[cmd])
                 remaining = max(cap - time.monotonic(), 0.05)
                 waiter = asyncio.ensure_future(self._queues[cmd].get())
-                done, _ = await asyncio.wait(
-                    {waiter, dropped}, timeout=remaining
-                )
+                done, _ = await asyncio.wait({waiter, dropped}, timeout=remaining)
                 if waiter in done:
                     results[cmd] = waiter.result()
                 if not waiter.done():
@@ -2370,6 +2369,7 @@ class SharedLink:
         on_battery: Callable[[battery.BatteryInfo], None] | None = None,
         on_activity: Callable[[notifications.ActivityInfo], None] | None = None,
         on_new_data: Callable[[str], None] | None = None,
+        on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         self._hass = hass
         self._address = address
@@ -2393,6 +2393,13 @@ class SharedLink:
         # conn.purpose gets overwritten by each new caller; this records the
         # *lock holder* so "busy with X" names the actual blocker.
         self._tx_holder: str = ""
+        # Number of exchanges (acquire/gate) currently in flight, counting
+        # their lock-wait: >0 means the integration is mid-transaction with
+        # the ring, including the time spent waiting for a reply or echo.
+        # Together with the exclusive flag this drives the ``busy`` property
+        # behind the "Busy" binary sensor; ``on_busy`` announces each flip.
+        self._tx_active = 0
+        self._on_busy = on_busy
         # Set when a user-priority transaction (button press, settings write)
         # is waiting for the lock. The poll checks this between groups and
         # yields (skips remaining groups) so the user transaction lands fast.
@@ -2419,6 +2426,36 @@ class SharedLink:
     def exclusive(self) -> bool:
         """True while an exclusive lease (the RAW stream) owns the link."""
         return self._exclusive
+
+    @property
+    def busy(self) -> bool:
+        """
+        True while the integration is transacting with the ring.
+
+        Covers every exchange in flight (its lock wait *and* its reply wait),
+        plus exclusive leases, which keep the ring's attention outright for
+        their whole life. Merely having the link open is not busy: an idle
+        warm connection reads False.
+        """
+        return self._exclusive or self._tx_active > 0
+
+    def _note_tx(self, delta: int) -> None:
+        """Track an exchange starting (+1) or finishing (-1); announce flips."""
+        before = self._tx_active
+        self._tx_active = max(0, self._tx_active + delta)
+        if (before > 0) != (self._tx_active > 0):
+            self._notify_busy()
+
+    def _set_exclusive(self, value: bool) -> None:
+        """Claim/release the exclusive lease; announce the busy flip."""
+        if self._exclusive == value:
+            return
+        self._exclusive = value
+        self._notify_busy()
+
+    def _notify_busy(self) -> None:
+        if self._on_busy is not None:
+            self._on_busy(self.busy)
 
     @property
     def connected(self) -> bool:
@@ -2503,6 +2540,9 @@ class SharedLink:
         except BaseException:
             self._maybe_idle()
             raise
+        # Counted from before the lock wait: "in transaction" includes the
+        # time queued behind another exchange (see the busy binary sensor).
+        self._note_tx(1)
         have_tx = False
         # User-priority transactions (button presses, settings writes) set
         # this flag so the poll yields between groups instead of running all
@@ -2569,6 +2609,7 @@ class SharedLink:
                 conn.end_transaction()
                 self._tx_holder = ""
                 self._tx_lock.release()
+            self._note_tx(-1)
             self._maybe_idle()
 
     @asynccontextmanager
@@ -2596,7 +2637,7 @@ class SharedLink:
             self._maybe_idle()
             raise
         if exclusive:
-            self._exclusive = True
+            self._set_exclusive(True)
             timed_out = False
             try:
                 deadline = time.monotonic() + wait_s
@@ -2609,14 +2650,14 @@ class SharedLink:
                     await self._tx_lock.acquire()
                     self._tx_holder = purpose
             except BaseException:
-                self._exclusive = False
+                self._set_exclusive(False)
                 self._maybe_idle()
                 raise
             if timed_out:
                 # Same unwind as the BaseException arm above: the original
                 # raise sat inside the try, so release the claim before
                 # failing the caller.
-                self._exclusive = False
+                self._set_exclusive(False)
                 self._maybe_idle()
                 raise self._busy(purpose, "another transaction")
         self._users += 1
@@ -2628,7 +2669,7 @@ class SharedLink:
             if exclusive:
                 self._tx_holder = ""
                 self._tx_lock.release()
-                self._exclusive = False
+                self._set_exclusive(False)
             self._maybe_idle()
 
     @asynccontextmanager
@@ -2650,6 +2691,7 @@ class SharedLink:
         # boundary instead of running all five back-to-back. Stamp the warm
         # window on completion (like acquire()) so the burst of arm/disarm
         # writes reuses one link instead of falling to the short idle tier.
+        self._note_tx(1)
         self._user_waiting = True
         try:
             deadline = time.monotonic() + wait_s
@@ -2683,6 +2725,7 @@ class SharedLink:
                 self._tx_holder = ""
                 self._tx_lock.release()
         finally:
+            self._note_tx(-1)
             self._user_waiting = False
             # Stamp on completion, like acquire(): the warm idle window runs
             # USER_LINK_IDLE_DISCONNECT_S from when the arm/disarm write is
@@ -2719,9 +2762,7 @@ class SharedLink:
         # the last activity was a poll), fall back to the short automated tier.
         user_remaining = USER_LINK_IDLE_DISCONNECT_S - (now - self._last_user_at)
         delay = user_remaining if user_remaining > 0 else LINK_IDLE_DISCONNECT_S
-        self._idle_handle = self._hass.loop.call_later(
-            delay, self._async_idle_expired
-        )
+        self._idle_handle = self._hass.loop.call_later(delay, self._async_idle_expired)
 
     def _async_idle_expired(self) -> None:
         self._idle_handle = None
@@ -2971,6 +3012,7 @@ class ColmiRingApiClient:
         on_new_data: Callable[[str], None] | None = None,
         supports_realtime_motion: bool = False,
         pipeline_poll: bool = False,
+        on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         """
         Store the HA instance and ring address (no connection yet).
@@ -3014,6 +3056,7 @@ class ColmiRingApiClient:
             on_battery=on_battery,
             on_activity=on_activity,
             on_new_data=on_new_data,
+            on_busy=on_busy,
         )
         # Name of the on-demand measurement in progress, or None. The
         # optical sensor lights different LEDs per reading type, so the ring
@@ -3078,6 +3121,17 @@ class ColmiRingApiClient:
         # through - so the session records what it wrote rather than each
         # caller re-deriving it from options.
         self._touch_config: tuple[int, int] | None = None
+
+    @property
+    def busy(self) -> bool:
+        """
+        True while a transaction or exclusive session owns the link.
+
+        The answer behind the "Busy" binary sensor: every command exchange in
+        flight (including the wait for a reply or echo) and every exclusive
+        session (the RAW motion stream) counts; an idle open link does not.
+        """
+        return self._link.busy
 
     async def async_close(self) -> None:
         """
@@ -3216,6 +3270,7 @@ class ColmiRingApiClient:
             self._config_read_at is None
             or _poll_start - self._config_read_at >= SETTINGS_RECONCILE_S
         )
+
         # Build the poll's result dict from the variables populated so far.
         # Every group boundary - including the boundaries between the sub-groups
         # inside groups 3a and 3b - can yield to a waiting user transaction
@@ -3368,9 +3423,9 @@ class ColmiRingApiClient:
             else:
                 if reconcile_config:
                     try:
-                        settings = self._settings_cache = (
-                            await conn.get_hr_log_settings()
-                        )
+                        settings = (
+                            self._settings_cache
+                        ) = await conn.get_hr_log_settings()
                     except ColmiRingApiClientError:
                         LOGGER.debug(
                             "Colmi ring %s did not answer heart-rate settings query",
@@ -3486,7 +3541,12 @@ class ColmiRingApiClient:
                 # on a reconcile poll; otherwise the caches below are
                 # reported (see SETTINGS_RECONCILE_S).
                 reqs: list[tuple[bytearray, int]] = [
-                    (hr.read_heart_rate_packet(date_utils.start_of_day(date_utils.now())), hr.CMD_READ_HEART_RATE),  # noqa: E501
+                    (
+                        hr.read_heart_rate_packet(
+                            date_utils.start_of_day(date_utils.now())
+                        ),
+                        hr.CMD_READ_HEART_RATE,
+                    ),  # noqa: E501
                 ]
                 if reconcile_config:
                     if supports_hrv is not False:
@@ -3509,7 +3569,10 @@ class ColmiRingApiClient:
                         )
                     if supports_stress is not False:
                         reqs.append(
-                            (stress.read_stress_pref_packet(), stress.CMD_AUTO_STRESS_PREF)
+                            (
+                                stress.read_stress_pref_packet(),
+                                stress.CMD_AUTO_STRESS_PREF,
+                            )
                         )
                 res = await conn.pipeline_commands(reqs)
                 log = res.get(hr.CMD_READ_HEART_RATE)
@@ -3558,8 +3621,7 @@ class ColmiRingApiClient:
                             ]
                         else:
                             LOGGER.debug(
-                                "Colmi ring %s did not answer stress preference"
-                                " query",
+                                "Colmi ring %s did not answer stress preference query",
                                 self._ring_address,
                             )
                 else:
@@ -3616,9 +3678,9 @@ class ColmiRingApiClient:
                     # (a 0x38 there would just sit out the reply timeout).
                     if supports_hrv is not False:
                         try:
-                            hrv_monitoring = self._hrv_pref_cache = (
-                                await conn.get_hrv_pref()
-                            )
+                            hrv_monitoring = (
+                                self._hrv_pref_cache
+                            ) = await conn.get_hrv_pref()
                         except ColmiRingApiClientError:
                             LOGGER.debug(
                                 "Colmi ring %s did not answer HRV preference query",
@@ -3631,9 +3693,9 @@ class ColmiRingApiClient:
                     # are never asked.
                     if supports_temperature is not False:
                         try:
-                            temperature_monitoring = self._temp_pref_cache = (
-                                await conn.get_temp_pref()
-                            )
+                            temperature_monitoring = (
+                                self._temp_pref_cache
+                            ) = await conn.get_temp_pref()
                         except ColmiRingApiClientError:
                             LOGGER.debug(
                                 "Colmi ring %s did not answer temperature"
@@ -3646,9 +3708,9 @@ class ColmiRingApiClient:
                     # capability bit rules out blood oxygen are never asked.
                     if supports_blood_oxygen is not False:
                         try:
-                            spo2_monitoring = self._spo2_pref_cache = (
-                                await conn.get_spo2_pref()
-                            )
+                            spo2_monitoring = (
+                                self._spo2_pref_cache
+                            ) = await conn.get_spo2_pref()
                         except ColmiRingApiClientError:
                             LOGGER.debug(
                                 "Colmi ring %s did not answer blood-oxygen"
@@ -3662,13 +3724,12 @@ class ColmiRingApiClient:
                     # whose capability bit rules out stress are never asked.
                     if supports_stress is not False:
                         try:
-                            stress_monitoring = self._stress_pref_cache = (
-                                await conn.get_stress_pref()
-                            )
+                            stress_monitoring = (
+                                self._stress_pref_cache
+                            ) = await conn.get_stress_pref()
                         except ColmiRingApiClientError:
                             LOGGER.debug(
-                                "Colmi ring %s did not answer stress preference"
-                                " query",
+                                "Colmi ring %s did not answer stress preference query",
                                 self._ring_address,
                             )
                 else:
@@ -3738,8 +3799,7 @@ class ColmiRingApiClient:
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             stress_value, stress_timestamp = await self._async_stress_reading(
                 conn,
-                enabled=supports_stress is not False
-                and stress_monitoring is not False,
+                enabled=supports_stress is not False and stress_monitoring is not False,
             )
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before the HRV read re-acquires it.

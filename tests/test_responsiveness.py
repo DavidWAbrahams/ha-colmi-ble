@@ -74,6 +74,8 @@ def _make_coordinator(holds_link: bool = False) -> ColmiRingDataUpdateCoordinato
     coord._notice_poll_at = None
     coord.motion = _FakeMotion(holds_link) if holds_link else None
     coord.ring_busy = None
+    coord.link_busy = False
+    coord._link_busy_listeners = []
     coord.data = None
 
     async def _refresh() -> None:
@@ -897,6 +899,8 @@ def _make_shared_link() -> SharedLink:
     link._connect_lock = asyncio.Lock()
     link._tx_lock = asyncio.Lock()
     link._tx_holder = ""
+    link._tx_active = 0
+    link._on_busy = None
     link._user_waiting = False
     link._users = 0
     link._exclusive = False
@@ -965,6 +969,81 @@ def test_idle_tiers_use_the_two_constants() -> None:
     assert api_module.USER_LINK_IDLE_DISCONNECT_S == 60.0
     # The human tier must be the longer one, or warmth would be pointless.
     assert api_module.USER_LINK_IDLE_DISCONNECT_S > api_module.LINK_IDLE_DISCONNECT_S
+
+
+# ---------------------------------------------------------------------------
+# 4b. Link busy tracking (the "Busy" binary sensor's source)
+# ---------------------------------------------------------------------------
+
+
+def test_note_tx_reports_busy_only_while_exchanges_run() -> None:
+    """_note_tx flips ``busy`` (and the callback) across the first/last edge."""
+    seen: list[bool] = []
+    link = _make_shared_link()
+    link._on_busy = seen.append
+
+    assert link.busy is False
+    link._note_tx(1)
+    assert link.busy is True
+    # A second concurrent exchange must not re-announce "busy".
+    link._note_tx(1)
+    link._note_tx(-1)
+    assert link.busy is True
+    assert seen == [True]
+    link._note_tx(-1)
+    assert link.busy is False
+    assert seen == [True, False]
+
+
+def test_set_exclusive_reports_busy() -> None:
+    """An exclusive lease (the RAW stream) reads busy for its whole life."""
+    seen: list[bool] = []
+    link = _make_shared_link()
+    link._on_busy = seen.append
+
+    link._set_exclusive(True)
+    assert link.busy is True
+    # Setting the same value twice must not re-announce.
+    link._set_exclusive(True)
+    assert seen == [True]
+    link._set_exclusive(False)
+    assert link.busy is False
+    assert seen == [True, False]
+
+
+def test_coordinator_link_busy_listener_receives_and_unsubscribes() -> None:
+    """async_set_link_busy pushes each flip to listeners; unsubscribe works."""
+    coord = _make_coordinator()
+    seen: list[bool] = []
+    unsub = coord.add_link_busy_listener(seen.append)
+
+    coord.async_set_link_busy(True)
+    coord.async_set_link_busy(True)  # deduplicated: no second push
+    assert coord.link_busy is True
+    assert seen == [True]
+    coord.async_set_link_busy(False)
+    assert seen == [True, False]
+
+    unsub()
+    coord.async_set_link_busy(True)
+    assert seen == [True, False]
+
+
+def test_coordinator_link_busy_survives_a_bad_listener() -> None:
+    """One raising listener must not strand the others or the flag."""
+
+    def _boom(_busy: bool) -> None:
+        msg = "bad listener"
+        raise RuntimeError(msg)
+
+    coord = _make_coordinator()
+    seen: list[bool] = []
+    coord.add_link_busy_listener(_boom)
+    coord.add_link_busy_listener(seen.append)
+
+    coord.async_set_link_busy(True)
+    assert coord.link_busy is True
+    assert seen == [True]
 
 
 # ---------------------------------------------------------------------------

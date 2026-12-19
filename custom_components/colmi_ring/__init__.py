@@ -64,6 +64,9 @@ PLATFORMS: list[Platform] = [
     # offered either way, since a wave has its own source.
     Platform.SWITCH,
     Platform.EVENT,
+    # Home/Not-Home presence from the ring's advertisements (see
+    # device_tracker.py); the room-level answer is the Area sensor.
+    Platform.DEVICE_TRACKER,
 ]
 
 
@@ -172,6 +175,9 @@ async def async_setup_entry(
         client = YcbtRingApiClient(
             hass=hass,
             ring_address=ring_address,
+            # Drives the Busy binary sensor: announced as each session
+            # claims/releases the ring's single link.
+            on_busy=coordinator.async_set_link_busy,
             # The ring's monitoring interval is not readable back, so the
             # options value is the source of truth the init burst re-applies
             # on every connect (see the number platform's ycbt entity).
@@ -208,6 +214,9 @@ async def async_setup_entry(
             # Experiment: burst the poll groups instead of one serial
             # request/reply per command (see api.pipeline_commands).
             pipeline_poll=bool(entry.options.get(CONF_PIPELINE_POLL, False)),
+            # Drives the Busy binary sensor: announced around every shared-link
+            # transaction and exclusive lease.
+            on_busy=coordinator.async_set_link_busy,
         )
 
     # Passive presence: every raw advertisement the ring emits lands here
@@ -248,6 +257,10 @@ async def async_setup_entry(
             ring_address_key,
         ),
     )
+    # Resolve the credited proxy's Area now (so the Area/Floor/tracker
+    # entities are right even before the first advertisement) and re-resolve
+    # whenever a room or proxy changes in the registries.
+    coordinator.async_start_area_tracking()
     # The motion manager is Colmi-protocol-only (the RAW accelerometer stream
     # is a Colmi command): YCBT rings have no equivalent, so the family gate
     # leaves it None and every "is the stream busy" check no-ops. For Colmi
