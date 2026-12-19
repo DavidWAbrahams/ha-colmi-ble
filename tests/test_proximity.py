@@ -322,5 +322,105 @@ def test_resolve_area_no_source(monkeypatch):
     assert coord.last_seen_area is None
 
 
+# ---------------------------------------------------------------------------
+# async_start_area_tracking must only use area-registry API that exists.
+# Regression (2026-12): it called
+# ``area_registry.async_listen_area_registry_updates()`` - a helper the area
+# registry has never had - so every entry's setup died with AttributeError.
+# conftest's auto-dummy finder fabricates any ``homeassistant.*`` attribute,
+# which is exactly why the suite missed it; the stand-in below therefore
+# *omits* the helper, so reintroducing that call fails here with the same
+# AttributeError as in the field, while the supported bus-event path passes.
+# ---------------------------------------------------------------------------
+
+
+class _FakeBus:
+    def __init__(self):
+        self.listened: list[tuple[str, object]] = []
+
+    def async_listen(self, event_type, handler, **kwargs):
+        self.listened.append((event_type, handler))
+        return lambda: None
+
+
+class _FakeBusHass:
+    def __init__(self):
+        self.bus = _FakeBus()
+
+
+def _make_tracking_coord():
+    coord = _make_area_coord(None)
+    coord.hass = _FakeBusHass()
+    coord.last_seen = None
+    coord._seen_listeners = []
+    coord.config_entry = SimpleNamespace(async_on_unload=lambda unsub: None)
+    return coord
+
+
+def test_start_area_tracking_uses_bus_event_not_missing_helper(monkeypatch):
+    """Setup-safe: listens on the area event bus; no version-gated helper."""
+    monkeypatch.setattr(
+        coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
+    )
+    # The real area_registry surface: EVENT constant yes, a listen helper no.
+    # (Deliberately not a SimpleNamespace with __getattr__ - a missing
+    # attribute must raise, as it does on the real module.)
+    monkeypatch.setattr(
+        coordinator_module,
+        "area_registry_helper",
+        SimpleNamespace(EVENT_AREA_REGISTRY_UPDATED="area_registry_updated"),
+    )
+    dev_listened: list[tuple] = []
+    monkeypatch.setattr(
+        coordinator_module,
+        "device_registry_helper",
+        SimpleNamespace(
+            async_listen=lambda hass, handler: dev_listened.append((hass, handler))
+            or (lambda: None)
+        ),
+    )
+    coord = _make_tracking_coord()
+
+    # Must not raise: this call crashing is exactly the reported bug.
+    coord.async_start_area_tracking()
+
+    assert [(et, h) for et, h in coord.hass.bus.listened] == [
+        ("area_registry_updated", coord._async_on_registry_change)
+    ]
+    assert dev_listened == [(coord.hass, coord._async_on_registry_change)]
+
+
+def test_registry_change_listener_re_resolves_and_pushes(monkeypatch):
+    """The bus/device handler re-resolves the area and notifies seen-listeners."""
+    calls: list[int] = []
+    monkeypatch.setattr(
+        coordinator_module,
+        "async_check_proxies_without_area",
+        lambda hass, c: calls.append(1),
+    )
+    monkeypatch.setattr(
+        coordinator_module,
+        "area_registry_helper",
+        SimpleNamespace(EVENT_AREA_REGISTRY_UPDATED="area_registry_updated"),
+    )
+    monkeypatch.setattr(
+        coordinator_module,
+        "device_registry_helper",
+        SimpleNamespace(async_listen=lambda hass, handler: (lambda: None)),
+    )
+    coord = _make_tracking_coord()
+    seen: list[object] = []
+    coord._seen_listeners.append(seen.append)
+
+    coord.async_start_area_tracking()
+    event_type, handler = coord.hass.bus.listened[0]
+    assert event_type == "area_registry_updated"
+    calls.clear()  # setup's own resolve already ran; isolate the handler
+    handler(None)
+
+    assert calls == [1]  # _async_resolve_area ran (via the repair check)
+    assert len(seen) == 1  # the Area/tracker entities were pushed
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

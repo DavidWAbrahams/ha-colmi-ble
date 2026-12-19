@@ -293,8 +293,14 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         if the ring happens to be silent at startup.
         """
         self._async_resolve_area()
-        unsub_area = area_registry_helper.async_listen_area_registry_updates(
-            self.hass, self._async_on_registry_change
+        # The area registry has no module-level listen helper at all (that
+        # call - a hallucinated API - crashed every entry's setup with an
+        # AttributeError, 2026-12). The supported contract is the bus event:
+        # ``EVENT_AREA_REGISTRY_UPDATED`` fires for every area create/rename/
+        # delete, exactly what the listener below needs.
+        unsub_area = self.hass.bus.async_listen(
+            area_registry_helper.EVENT_AREA_REGISTRY_UPDATED,
+            self._async_on_registry_change,
         )
         unsub_dev = device_registry_helper.async_listen(
             self.hass, self._async_on_registry_change
