@@ -27,6 +27,7 @@ from .const import (
     CONF_DEVICE_FAMILY,
     CONF_HR_STALE_POLLS,
     CONF_POLL_MAX_INTERVAL,
+    CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
@@ -39,6 +40,7 @@ from .const import (
     PROXIMITY_MAX_AGE_S,
     PROXIMITY_RSSI_CEIL_DB,
     PROXIMITY_RSSI_FLOOR_DB,
+    clamp_proximity_min_rssi,
     clamp_proximity_samples_n,
     clamp_proximity_top_k,
     clamp_proximity_vote_margin,
@@ -337,6 +339,10 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         noise, unable to move the ring to another room. When the pool is
         empty (nothing heard within the age limit) the current credit is
         retained; presence is the Last Seen sensor's job, not this one's.
+        Samples measured below the configured signal floor never join the
+        vote, and a pool where nothing clears it yields no credit (None):
+        the room is genuinely unknown, not whichever proxy least-badly heard
+        a ring that is really at the neighbor's house.
 
         The reported level is simply the most recent usable RSSI the
         winner measured: the sensor answers "how strongly does *that
@@ -352,6 +358,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         vote_margin = clamp_proximity_vote_margin(
             options.get(CONF_PROXIMITY_VOTE_MARGIN)
         )
+        min_rssi = clamp_proximity_min_rssi(options.get(CONF_PROXIMITY_MIN_RSSI))
 
         # Prune from the left (chronological): expired samples first, then
         # over-capacity ones, so the pool is both bounded and fresh.
@@ -363,8 +370,19 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         if not pool:
             return self.last_seen_source, self.last_seen_rssi
 
+        # The signal floor: measured samples weaker than it cannot earn a
+        # top-K slot, so a distant proxy (the neighbor's house) cannot win
+        # the vote no matter how many of its own weak samples the pool holds.
+        # When *nothing* clears it, report no credit at all - Area/tracker
+        # go unknown rather than crowning the least-bad proxy. Unmeasured
+        # sightings (None) stay eligible: they never outrank a measured one,
+        # and dropping them would blind the vote where a proxy reports no RSSI.
+        eligible = [s for s in pool if s.signal is None or s.signal >= min_rssi]
+        if not eligible:
+            return None, None
+
         top = sorted(
-            pool,
+            eligible,
             key=lambda s: (
                 s.signal is not None,
                 s.signal if s.signal is not None else 0,

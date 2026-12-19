@@ -135,6 +135,22 @@ PROXIMITY_TOP_K_MAX = 100
 PROXIMITY_VOTE_MARGIN_MIN = 0
 PROXIMITY_VOTE_MARGIN_MAX = 20
 
+# A sample weaker than this floor never earns a top-K slot in the vote, and
+# when *nothing* usable in the pool clears it the vote reports no credit
+# (Area/tracker go unknown) rather than crowning the least-bad proxy. This is
+# the calibration-free answer to the neighbor's house: a ring two houses down
+# may be the strongest thing a proxy ever hears, but it should not be credited
+# with a room. The default mirrors Bermuda's path-loss defaults (ref_power
+# -55, attenuation 3, whose ``10 ** ((ref - rssi) / (10 * att))`` puts 20 m
+# at rssi = -94 dBm): sightings within ~20 m of a proxy still vote, anything
+# beyond is refused. Sightings with no usable level at all are exempt (they
+# keep the vote alive where a proxy reports no RSSI; they never outrank a
+# measured sample anyway - the ranking puts unmeasured samples last).
+CONF_PROXIMITY_MIN_RSSI = "proximity_min_rssi"
+DEFAULT_PROXIMITY_MIN_RSSI = -94
+PROXIMITY_MIN_RSSI_MIN = -127
+PROXIMITY_MIN_RSSI_MAX = -40
+
 
 def _clamp_int(value: object, *, low: int, high: int, fallback: int) -> int:
     """Coerce an option to an int in [low, high], falling back when unusable."""
@@ -179,6 +195,16 @@ def clamp_proximity_vote_margin(value: object) -> int:
         low=PROXIMITY_VOTE_MARGIN_MIN,
         high=PROXIMITY_VOTE_MARGIN_MAX,
         fallback=DEFAULT_PROXIMITY_VOTE_MARGIN,
+    )
+
+
+def clamp_proximity_min_rssi(value: object) -> int:
+    """Clamp the signal floor option (dBm)."""
+    return _clamp_int(
+        value,
+        low=PROXIMITY_MIN_RSSI_MIN,
+        high=PROXIMITY_MIN_RSSI_MAX,
+        fallback=DEFAULT_PROXIMITY_MIN_RSSI,
     )
 
 

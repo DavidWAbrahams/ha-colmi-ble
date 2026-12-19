@@ -32,6 +32,7 @@ from .const import (
     CONF_MOTION_STREAM_TIMEOUT,
     CONF_PIPELINE_POLL,
     CONF_POLL_MAX_INTERVAL,
+    CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
@@ -49,6 +50,7 @@ from .const import (
     DEFAULT_MOTION_SENSOR_UPDATE_S,
     DEFAULT_MOTION_STREAM_TIMEOUT,
     DEFAULT_POLL_MAX_INTERVAL,
+    DEFAULT_PROXIMITY_MIN_RSSI,
     DEFAULT_PROXIMITY_SAMPLES_N,
     DEFAULT_PROXIMITY_TOP_K,
     DEFAULT_PROXIMITY_VOTE_MARGIN,
@@ -397,6 +399,24 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                         selector.NumberSelectorConfig(
                             min=0,
                             max=20,
+                            step=1,
+                            mode=selector.NumberSelectorMode.BOX,
+                        )
+                    ),
+                    # Signal floor (dBm): weaker samples never vote, and a
+                    # ring heard only through sub-floor samples reports no
+                    # room at all (see const.py; -94 ~= Bermuda's path-loss
+                    # defaults at 20 m).
+                    vol.Optional(
+                        CONF_PROXIMITY_MIN_RSSI,
+                        default=self.config_entry.options.get(
+                            CONF_PROXIMITY_MIN_RSSI,
+                            DEFAULT_PROXIMITY_MIN_RSSI,
+                        ),
+                    ): selector.NumberSelector(
+                        selector.NumberSelectorConfig(
+                            min=-127,
+                            max=-40,
                             step=1,
                             mode=selector.NumberSelectorMode.BOX,
                         )

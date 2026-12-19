@@ -25,12 +25,17 @@ import pytest
 from custom_components.colmi_ring import coordinator as coordinator_module
 from custom_components.colmi_ring import proximity, proximity_repairs
 from custom_components.colmi_ring.const import (
+    CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
+    DEFAULT_PROXIMITY_MIN_RSSI,
     DOMAIN,
     PROXIMITY_CHALLENGE_MAX_AGE_S,
+    PROXIMITY_MIN_RSSI_MAX,
+    PROXIMITY_MIN_RSSI_MIN,
     PROXY_WITHOUT_AREA_ISSUE_ID,
+    clamp_proximity_min_rssi,
 )
 from custom_components.colmi_ring.coordinator import (
     ColmiRingDataUpdateCoordinator,
@@ -110,6 +115,64 @@ class TestChallengeFreshnessGuard:
         coord = _make_coordinator(sightings, last_seen_source="A")
         winner, _ = coord._async_credit_proxy(now)
         assert winner == "B"
+
+
+class TestSignalFloor:
+    """The configured dBm floor keeps far rings (the neighbor's house) out."""
+
+    def test_sub_floor_proxy_gets_no_credit(self):
+        # Every sample of the only hearing proxy is below the floor: the vote
+        # reports no credit instead of crowning the least-bad proxy.
+        now = time.monotonic()
+        sightings = _pool("Neighbor", 6, now=now, signal=-100)
+        coord = _make_coordinator(sightings, last_seen_source=None)
+        winner, score = coord._async_credit_proxy(now)
+        assert winner is None
+        assert score is None
+
+    def test_over_floor_proxy_still_wins(self):
+        # Same pool one dB stronger than the floor: normal plurality resumes.
+        now = time.monotonic()
+        sightings = _pool("Kitchen", 6, now=now, signal=DEFAULT_PROXIMITY_MIN_RSSI)
+        coord = _make_coordinator(sightings, last_seen_source=None)
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "Kitchen"
+
+    def test_floor_beats_more_sub_floor_slots(self):
+        # Neighbor holds K slots but all sub-floor; the distant-but-honest
+        # proxy with one above-floor sighting gets the credit.
+        now = time.monotonic()
+        sightings = _pool("Neighbor", 6, now=now, signal=-100)
+        sightings += _pool("Kitchen", 1, now=now, signal=-70)
+        coord = _make_coordinator(
+            sightings,
+            options={
+                CONF_PROXIMITY_SAMPLES_N: 45,
+                CONF_PROXIMITY_TOP_K: 3,
+                CONF_PROXIMITY_VOTE_MARGIN: 0,
+                CONF_PROXIMITY_MIN_RSSI: -90,
+            },
+            last_seen_source=None,
+        )
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "Kitchen"
+
+    def test_unmeasured_sightings_are_exempt(self):
+        # Level-less sightings keep voting (a proxy that reports no RSSI must
+        # not be blinded), even while every measured one sits below the floor.
+        now = time.monotonic()
+        sightings = _pool("Silent", 3, now=now, signal=None)
+        sightings += _pool("Faint", 3, now=now, signal=-120)
+        coord = _make_coordinator(sightings, last_seen_source=None)
+        winner, _ = coord._async_credit_proxy(now)
+        assert winner == "Silent"
+
+    def test_option_clamps_and_falls_back(self):
+        assert clamp_proximity_min_rssi(None) == DEFAULT_PROXIMITY_MIN_RSSI
+        assert clamp_proximity_min_rssi("garbage") == DEFAULT_PROXIMITY_MIN_RSSI
+        assert clamp_proximity_min_rssi(-200) == PROXIMITY_MIN_RSSI_MIN
+        assert clamp_proximity_min_rssi(0) == PROXIMITY_MIN_RSSI_MAX
+        assert clamp_proximity_min_rssi(-85) == -85
 
     def test_incumbent_coasts_on_stale_evidence(self):
         # The incumbent is exempt: even the freshest sighting in the pool
@@ -375,8 +438,9 @@ def test_start_area_tracking_uses_bus_event_not_missing_helper(monkeypatch):
         coordinator_module,
         "device_registry_helper",
         SimpleNamespace(
-            async_listen=lambda hass, handler: dev_listened.append((hass, handler))
-            or (lambda: None)
+            async_listen=lambda hass, handler: (
+                dev_listened.append((hass, handler)) or (lambda: None)
+            )
         ),
     )
     coord = _make_tracking_coord()
@@ -406,7 +470,7 @@ def test_registry_change_listener_re_resolves_and_pushes(monkeypatch):
     monkeypatch.setattr(
         coordinator_module,
         "device_registry_helper",
-        SimpleNamespace(async_listen=lambda hass, handler: (lambda: None)),
+        SimpleNamespace(async_listen=lambda hass, handler: lambda: None),
     )
     coord = _make_tracking_coord()
     seen: list[object] = []
