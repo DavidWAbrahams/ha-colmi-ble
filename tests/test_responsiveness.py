@@ -215,6 +215,112 @@ def test_doorbell_skipped_while_ring_busy() -> None:
 
 
 # ---------------------------------------------------------------------------
+# 2b. Partial-poll carry-forward in the coordinator merge
+# ---------------------------------------------------------------------------
+
+
+_PREV = {
+    "stress": 42,
+    "stress_timestamp": "stress-ts",
+    "hrv": 55,
+    "hrv_timestamp": "hrv-ts",
+    "hrv_entries": [("hrv", "entry")],
+    "skin_temperature": 31.5,
+    "skin_temperature_timestamp": "temp-ts",
+    "sleep_stage": "deep",
+    "sleep_stage_timestamp": "sleep-ts",
+    "spo2": 96,
+    "spo2_timestamp": "spo2-ts",
+    "sport_bins": [("bin", 1)],
+    "prev_day": "2026-12-17",
+}
+
+
+def _make_merging_coordinator(new_data: dict) -> ColmiRingDataUpdateCoordinator:
+    """Coordinator whose poll returns ``new_data`` over ``_PREV`` last-known.
+
+    Stubs the gates and overlay hooks so only the carry-forward merge in
+    ``_async_update_data`` runs for real.
+    """
+    coord = _make_coordinator()
+    coord.data = dict(_PREV)
+
+    async def _flags():  # noqa: ANN202
+        return False, False, False, False
+
+    async def _try_poll(**_kwargs):  # noqa: ANN003, ANN202
+        return new_data
+
+    coord._ring_absent = lambda: False  # type: ignore[method-assign]
+    coord._async_backfill_flags = _flags  # type: ignore[method-assign]
+    coord._async_try_poll = _try_poll  # type: ignore[method-assign]
+    coord._heart_rate_is_stale = lambda _d: False  # type: ignore[method-assign]
+    coord._apply_poll_interval = lambda _d: None  # type: ignore[method-assign]
+    coord.backfill = None
+    coord.spo2_reading = None
+    coord.hrv_reading = None
+    coord.hr_live = None
+    return coord
+
+
+def test_partial_full_poll_carries_history_forward() -> None:
+    """A full poll that yielded to a user transaction must not blank history.
+
+    The client marks such a poll with ``poll_partial``: the coordinator carries
+    the previous stress/hrv/temperature/sleep/spo2 values forward instead of
+    letting the sensors drop to unknown until the next uncontended poll.
+    """
+    partial = {
+        "poll_partial": True,
+        "stress": None,
+        "stress_timestamp": None,
+        "hrv": None,
+        "hrv_timestamp": None,
+        "hrv_entries": [],
+        "skin_temperature": None,
+        "skin_temperature_timestamp": None,
+        "sleep_stage": None,
+        "sleep_stage_timestamp": None,
+        "spo2": None,
+        "spo2_timestamp": None,
+        "sport_bins": [],
+        "prev_day": None,
+    }
+    coord = _make_merging_coordinator(partial)
+
+    result = asyncio.new_event_loop().run_until_complete(coord._async_update_data())
+
+    for key, value in _PREV.items():
+        assert result[key] == value, f"partial poll blanked {key}"
+
+
+def test_full_complete_poll_does_not_carry_history_forward() -> None:
+    """A complete poll's None history is real (ring has none): do not carry.
+
+    Without the ``poll_partial`` marker the merge must pass the None through,
+    so a ring whose monitoring switch is off stops showing stale values.
+    """
+    complete = {
+        "poll_partial": False,
+        "stress": None,
+        "hrv": None,
+        "skin_temperature": None,
+        "sleep_stage": None,
+        "spo2": None,
+        "hrv_entries": [],
+        "hr_entries": [],
+        "sport_bins": [],
+        "prev_day": None,
+    }
+    coord = _make_merging_coordinator(complete)
+
+    result = asyncio.new_event_loop().run_until_complete(coord._async_update_data())
+
+    for key in ("stress", "hrv", "skin_temperature", "sleep_stage", "spo2"):
+        assert result[key] is None, f"complete poll carried stale {key} forward"
+
+
+# ---------------------------------------------------------------------------
 # 3. Fast poll returns the right shape (async_get_data fast path)
 # ---------------------------------------------------------------------------
 
@@ -433,6 +539,9 @@ def test_fast_poll_skips_history_groups() -> None:
         "prev_day",
     ):
         assert result[key] is None, f"fast poll left a non-None {key}"
+    # The partial marker tells the coordinator to carry the previous history
+    # forward rather than blanking the sensors on a doorbell poll.
+    assert result["poll_partial"] is True
 
 
 def test_poll_skips_entirely_when_user_waiting_before_group1() -> None:
@@ -462,6 +571,10 @@ def test_poll_skips_entirely_when_user_waiting_before_group1() -> None:
         assert result[key] is None, f"user-waiting poll left a non-None {key}"
     assert result["hr_entries"] == []
     assert result["sport_bins"] == []
+    # The coordinator relies on this marker to carry the previous values
+    # forward: a full poll that yields is a partial result, so without it the
+    # blanked history keys would reach the sensors as unknown.
+    assert result["poll_partial"] is True
 
 
 def test_full_poll_includes_history_keys() -> None:
@@ -499,6 +612,9 @@ def test_full_poll_includes_history_keys() -> None:
     assert "spo2_history" in conn.commands, (
         f"full poll did not read the SpO2 history: {conn.commands}"
     )
+    # A complete poll is not partial: its None history values are real (the
+    # ring reported nothing) and the coordinator must not carry old values.
+    assert result["poll_partial"] is False
 
 
 def test_full_poll_skips_history_reads_whose_monitoring_is_off() -> None:

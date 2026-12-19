@@ -746,11 +746,15 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return self.data
         self._failed_cycles = 0
-        if was_fast and self.data is not None:
-            # A fast (doorbell) poll skipped the history groups; carry the
-            # previous values forward for those keys so a fresh-sample
-            # announcement does not blank the stress/temperature/sleep/hrv
-            # sensors until the next full poll.
+        # A partial poll - either a fast (doorbell) poll or a full poll that
+        # yielded to a waiting user transaction at one of its group boundaries
+        # - skipped the history groups and returned None for those keys. Carry
+        # the previous values forward so neither path blanks the stress/
+        # temperature/sleep/hrv/spo2 sensors until the next complete poll.
+        # The client's poll_partial flag is what distinguishes a skipped read
+        # from a ring that genuinely has no value (e.g. its monitoring switch
+        # is off): a complete poll's None is real and must not be carried.
+        if (was_fast or data.get("poll_partial")) and self.data is not None:
             for key in (
                 "stress",
                 "stress_timestamp",
@@ -761,10 +765,17 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
                 "skin_temperature_timestamp",
                 "sleep_stage",
                 "sleep_stage_timestamp",
+                "spo2",
+                "spo2_timestamp",
                 "sport_bins",
                 "prev_day",
             ):
-                if data.get(key) is None and self.data.get(key) is not None:
+                # A skipped scalar read is None, a skipped list read is [] (the
+                # partial shape's default); both are "not read yet", so carry
+                # the previous value. A scalar 0 is a real reading and stays.
+                fresh = data.get(key)
+                missing = fresh is None or (isinstance(fresh, list) and not fresh)
+                if missing and self.data.get(key) is not None:
                     data[key] = self.data[key]
         self._apply_spo2_reading(data)
         self._apply_live_heart_rate(data)

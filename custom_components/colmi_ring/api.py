@@ -2647,7 +2647,9 @@ class SharedLink:
         """
         # A gate write is a user-triggered action (wave/touch arm/disarm):
         # flag it as waiting so an in-flight poll yields at its next group
-        # boundary instead of running all five back-to-back.
+        # boundary instead of running all five back-to-back. Stamp the warm
+        # window on completion (like acquire()) so the burst of arm/disarm
+        # writes reuses one link instead of falling to the short idle tier.
         self._user_waiting = True
         try:
             deadline = time.monotonic() + wait_s
@@ -2682,6 +2684,10 @@ class SharedLink:
                 self._tx_lock.release()
         finally:
             self._user_waiting = False
+            # Stamp on completion, like acquire(): the warm idle window runs
+            # USER_LINK_IDLE_DISCONNECT_S from when the arm/disarm write is
+            # done, so a burst of them reuses one link (see _maybe_idle).
+            self._last_user_at = time.monotonic()
 
     def _cancel_idle(self) -> None:
         if self._idle_handle is not None:
@@ -3252,6 +3258,12 @@ class ColmiRingApiClient:
                 "hr_entries": hr_entries,
                 "sport_bins": sport_bins,
                 "prev_day": prev_day if full else None,
+                # Tells the coordinator this poll skipped groups, so its None
+                # history keys are "not read yet" rather than "ring has none"
+                # and the previous values should be carried forward. A partial
+                # result comes from a fast (doorbell) poll or a full poll that
+                # yielded to a waiting user transaction.
+                "poll_partial": not full,
             }
 
         # Yield to a human-initiated transaction waiting for the tx lock: the
