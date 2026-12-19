@@ -47,26 +47,52 @@ def find_legacy_triggers(hass: HomeAssistant) -> list[str]:
     :data:`const.LEGACY_BUS_EVENT_TYPES`. Defensive throughout: a missing or
     reshaped automation component yields an empty list rather than raising.
     """
-    automation_component = hass.data.get("automation")
-    if automation_component is None:
-        return []
-    entities = getattr(automation_component, "entities", None)
-    if not entities:
+    try:
+        automation_component = hass.data.get("automation")
+        if automation_component is None:
+            return []
+        entities = getattr(automation_component, "entities", None)
+        if not entities:
+            return []
+
+        affected: list[str] = []
+        for entity_id, entity in _entity_pairs(entities):
+            for trigger in _triggers_of(entity):
+                if not isinstance(trigger, dict):
+                    continue
+                if (
+                    trigger.get("platform") == "event"
+                    and trigger.get("event_type") in LEGACY_BUS_EVENT_TYPES
+                ):
+                    affected.append(entity_id)
+                    break
+        return sorted(set(affected))
+    except Exception:  # noqa: BLE001
+        # Any unexpected shape must degrade to "scan found nothing": a repair
+        # issue is a nicety, never a reason to fail config-entry setup.
+        LOGGER.debug("Colmi ring: legacy trigger scan aborted, unrecognised shape")
         return []
 
-    affected: list[str] = []
-    for entity_id, entity in entities.items():
-        triggers = _triggers_of(entity)
-        for trigger in triggers:
-            if not isinstance(trigger, dict):
-                continue
-            if (
-                trigger.get("platform") == "event"
-                and trigger.get("event_type") in LEGACY_BUS_EVENT_TYPES
-            ):
-                affected.append(entity_id)
-                break
-    return sorted(affected)
+
+def _entity_pairs(entities: object) -> list[tuple[str, object]]:
+    """
+    Normalise the core's automation-entity container into ``(id, entity)`` pairs.
+
+    Cores have exposed this as a mapping keyed by entity ID and as a bare
+    iterable of entity objects (a ``dict_values`` view); take the ID from the
+    keys when there are any, otherwise from each entity's own ``entity_id`` and
+    skip the ones we cannot name.
+    """
+    items_fn = getattr(entities, "items", None)
+    if callable(items_fn):
+        return [(str(entity_id), entity) for entity_id, entity in items_fn()]
+
+    pairs: list[tuple[str, object]] = []
+    for entity in entities:  # type: ignore[assignment]
+        entity_id = getattr(entity, "entity_id", None)
+        if isinstance(entity_id, str) and entity_id:
+            pairs.append((entity_id, entity))
+    return pairs
 
 
 def _triggers_of(entity: object) -> list:

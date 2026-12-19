@@ -38,8 +38,10 @@ class _FakeConfig:
 class _FakeEntity:
     """Stands in for one entry in the automation component's entities dict."""
 
-    def __init__(self, triggers):
+    def __init__(self, triggers, entity_id=None):
         self.entity = _FakeConfig(triggers)
+        if entity_id is not None:
+            self.entity_id = entity_id
 
 
 class _FakeAutomation:
@@ -140,6 +142,50 @@ def test_missing_automation_component_is_safe() -> None:
 def test_malformed_entity_is_safe() -> None:
     """An entity with no readable triggers degrades to 'not affected'."""
     hass = _FakeHass(_FakeAutomation({"automation.broken": types.SimpleNamespace()}))
+    assert legacy_triggers.find_legacy_triggers(hass) == []
+
+
+def test_handles_dict_values_container() -> None:
+    """
+    Cores that expose `entities` as a dict_values view are still scanned.
+
+    Regression: 0.4.x called ``entities.items()`` unconditionally, which raised
+    ``AttributeError: 'dict_values' object has no attribute 'items'`` and failed
+    the whole config-entry setup.
+    """
+    source = {
+        "automation.old_tap": _FakeEntity(
+            [{"platform": "event", "event_type": "colmi_ring_touch"}],
+            entity_id="automation.old_tap",
+        ),
+        "automation.new": _FakeEntity(
+            [{"platform": "event", "event_type": "single_press"}],
+            entity_id="automation.new",
+        ),
+    }
+    hass = _FakeHass(_FakeAutomation(source.values()))
+    assert legacy_triggers.find_legacy_triggers(hass) == ["automation.old_tap"]
+
+
+def test_unnamed_entities_are_skipped() -> None:
+    """A bare iterable whose members have no usable entity_id yields nothing."""
+    hass = _FakeHass(
+        _FakeAutomation(
+            [{"platform": "event", "event_type": "colmi_ring_touch"}]
+        )
+    )
+    assert legacy_triggers.find_legacy_triggers(hass) == []
+
+
+def test_exploding_component_is_safe() -> None:
+    """Anything unexpected from the core degrades to an empty scan, never raises."""
+
+    class _ExplodingAutomation:
+        @property
+        def entities(self):  # pragma: no cover - accessed via getattr
+            raise RuntimeError("reshaped core")
+
+    hass = _FakeHass(_ExplodingAutomation())
     assert legacy_triggers.find_legacy_triggers(hass) == []
 
 
