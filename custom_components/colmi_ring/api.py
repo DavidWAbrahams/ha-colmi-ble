@@ -3643,10 +3643,27 @@ class ColmiRingApiClient:
                                 " preference query",
                                 self._ring_address,
                             )
+
+                    # And for stress (0x36): its state drives the Monitor
+                    # Stress switch and explains an empty 0x37 history; the
+                    # poll also gates the stress read on it (group 3a). Rings
+                    # whose capability bit rules out stress are never asked.
+                    if supports_stress is not False:
+                        try:
+                            stress_monitoring = self._stress_pref_cache = (
+                                await conn.get_stress_pref()
+                            )
+                        except ColmiRingApiClientError:
+                            LOGGER.debug(
+                                "Colmi ring %s did not answer stress preference"
+                                " query",
+                                self._ring_address,
+                            )
                 else:
                     hrv_monitoring = self._hrv_pref_cache
                     temperature_monitoring = self._temp_pref_cache
                     spo2_monitoring = self._spo2_pref_cache
+                    stress_monitoring = self._stress_pref_cache
 
         # A reconcile whose config commands got any answer at all restarts the
         # SETTINGS_RECONCILE_S window; one where every config command stayed
@@ -3658,6 +3675,7 @@ class ColmiRingApiClient:
                 hrv_monitoring,
                 temperature_monitoring,
                 spo2_monitoring,
+                stress_monitoring,
             )
         ):
             self._config_read_at = time.monotonic()
@@ -3703,10 +3721,13 @@ class ColmiRingApiClient:
         # cached newest sample is reported in between. This stays after
         # the clock sync above: the stress log carries no timestamps of
         # its own, so its slots are anchored to UTC midnight. Rings whose
-        # capability bit rules out stress are never probed.
+        # capability bit rules out stress, or whose all-day stress
+        # monitoring is off (0x36 answer False), are never probed.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             stress_value, stress_timestamp = await self._async_stress_reading(
-                conn, enabled=supports_stress is not False
+                conn,
+                enabled=supports_stress is not False
+                and stress_monitoring is not False,
             )
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before the HRV read re-acquires it.
@@ -3719,10 +3740,12 @@ class ColmiRingApiClient:
         # the freshest HRV the ring has - so it also feeds the HRV
         # sensor, with the Read HRV button reading kept only while it is
         # newer (see the coordinator's overlay precedence). Rings whose
-        # capability bit says they have no HRV are never probed.
+        # capability bit says they have no HRV, or whose all-day HRV
+        # monitoring is off (0x38 answer False), are never probed.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             hrv_value, hrv_timestamp, hrv_entries = await self._async_hrv_reading(
-                conn, enabled=supports_hrv is not False
+                conn,
+                enabled=supports_hrv is not False and hrv_monitoring is not False,
             )
         timings["group3a_stress+hrv"] = time.monotonic() - _group_start
         LOGGER.debug(
@@ -3748,13 +3771,16 @@ class ColmiRingApiClient:
         # Skin temperature rides the big-data channel on the same 30-min
         # slot grid, so it is re-read at most once per slot; its newest
         # sample feeds the skin-temperature sensor. Rings whose capability
-        # bit rules out temperature are never probed.
+        # bit rules out temperature, or whose all-day temperature
+        # monitoring is off (0x3A answer False), are never probed.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             (
                 temperature_value,
                 temperature_timestamp,
             ) = await self._async_temperature_reading(
-                conn, enabled=supports_temperature is not False
+                conn,
+                enabled=supports_temperature is not False
+                and temperature_monitoring is not False,
             )
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before the sleep read re-acquires it.
@@ -3787,10 +3813,14 @@ class ColmiRingApiClient:
         # The SpO2 log rides the big-data channel as one hourly (min, max)
         # pair per hour, so it is re-read at most once per hour; the newest
         # sampled hour feeds the blood-oxygen sensor. Rings whose capability
-        # bit rules out blood oxygen are never probed.
+        # bit rules out blood oxygen, or whose all-day SpO2 monitoring is
+        # off (0x2C answer False), are never probed: a ring with the
+        # Monitor SpO2 switch off records no 0x2A history to read.
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
             spo2_value, spo2_timestamp = await self._async_spo2_reading(
-                conn, enabled=supports_blood_oxygen is not False
+                conn,
+                enabled=supports_blood_oxygen is not False
+                and spo2_monitoring is not False,
             )
         timings["group3b_temp+sleep+spo2"] = time.monotonic() - _group_start
         LOGGER.debug(
@@ -3816,7 +3846,7 @@ class ColmiRingApiClient:
                 conn,
                 include_previous_day,
                 _DaySeries(hr=hr_entries, sport_bins=sport_bins, hrv=hrv_entries),
-                hrv_enabled=supports_hrv is not False,
+                hrv_enabled=supports_hrv is not False and hrv_monitoring is not False,
             )
             hr_entries, sport_bins, hrv_entries = (
                 series.hr,

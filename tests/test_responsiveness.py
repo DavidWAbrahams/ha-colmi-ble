@@ -220,10 +220,28 @@ def test_doorbell_skipped_while_ring_busy() -> None:
 
 
 class _FakeConn:
-    """Records the commands a poll group issues; answers with canned values."""
+    """Records the commands a poll group issues; answers with canned values.
 
-    def __init__(self) -> None:
+    The ``*_pref`` knobs answer the group-2 monitoring-preference queries, so a
+    test can put the ring's Monitor X switches off and watch the poll skip the
+    matching history read.
+    """
+
+    def __init__(
+        self,
+        *,
+        hrv_pref: bool = True,
+        temp_pref: bool = True,
+        spo2_pref: bool = True,
+        stress_pref: bool = True,
+    ) -> None:
         self.commands: list[str] = []
+        self._prefs = {
+            "hrv": hrv_pref,
+            "temp": temp_pref,
+            "spo2": spo2_pref,
+            "stress": stress_pref,
+        }
 
     async def get_hr_log_settings(self):  # noqa: ANN201
         self.commands.append("hr_settings")
@@ -260,15 +278,19 @@ class _FakeConn:
 
     async def get_hrv_pref(self):  # noqa: ANN201
         self.commands.append("hrv_pref")
-        return True
+        return self._prefs["hrv"]
 
     async def get_temp_pref(self):  # noqa: ANN201
         self.commands.append("temp_pref")
-        return True
+        return self._prefs["temp"]
 
     async def get_spo2_pref(self):  # noqa: ANN201
         self.commands.append("spo2_pref")
-        return True
+        return self._prefs["spo2"]
+
+    async def get_stress_pref(self):  # noqa: ANN201
+        self.commands.append("stress_pref")
+        return self._prefs["stress"]
 
     # History reads (groups 3a/3b). The full poll reaches these; the fast
     # poll must never. They record the call and answer with None so the
@@ -479,6 +501,72 @@ def test_full_poll_includes_history_keys() -> None:
     )
 
 
+def test_full_poll_skips_history_reads_whose_monitoring_is_off() -> None:
+    """A history read stays skipped while its ring monitoring pref is False.
+
+    Each history-monitor-specific poll step (stress 0x37, HRV 0x39, temperature
+    0x25, SpO2 0x2A) is gated on the matching all-day monitoring preference, not
+    just the capability bit: a ring whose Monitor Stress / HRV / Temperature /
+    SpO2 switch is off records no history for that metric, so probing it is
+    wasted link time. Sleep stays capability-gated: there is no monitoring
+    switch for it.
+    """
+    conn = _FakeConn(
+        hrv_pref=False, temp_pref=False, spo2_pref=False, stress_pref=False
+    )
+    client = _make_client(conn, user_waiting=False)
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    skipped = {"stress", "hrv_history", "temperature", "spo2_history"}
+    # None of the pref-gated reads ran...
+    assert not (skipped & set(conn.commands)), (
+        f"poll read history whose monitoring is off: {conn.commands}"
+    )
+    # ...but the ungated sleep read still did (no monitoring switch exists).
+    assert "sleep" in conn.commands, (
+        f"poll skipped sleep despite no monitoring gate: {conn.commands}"
+    )
+    # The skipped reads contribute their None / empty values.
+    for key in (
+        "stress",
+        "hrv",
+        "skin_temperature",
+        "spo2",
+    ):
+        assert result[key] is None, f"poll left a non-None {key}"
+    assert result["hrv_entries"] == []
+
+
+def test_poll_skips_spo2_history_from_cached_pref_false() -> None:
+    """The SpO2 skip also works from the pref cache, without a reconcile.
+
+    Between reconciles (SETTINGS_RECONCILE_S) the poll serves the preference
+    caches instead of re-querying the ring. A cached False for SpO2 must still
+    keep the 0x2A read out of the poll - and the pref queries themselves stay
+    out of a non-reconcile poll.
+    """
+    conn = _FakeConn()  # ring would answer True, but reconcile is skipped
+    client = _make_client(conn, user_waiting=False)
+    client._spo2_pref_cache = False
+    client._config_read_at = time.monotonic()  # cache is fresh: no reconcile
+
+    asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    assert "spo2_history" not in conn.commands, (
+        f"poll read SpO2 history despite cached pref False: {conn.commands}"
+    )
+    assert "spo2_pref" not in conn.commands, "non-reconcile poll re-read the pref"
+    # The other reads, whose cached prefs are None (unknown), still run: only
+    # a definite False skips, so rings that never answered a pref stay probed.
+    for cmd in ("stress", "hrv_history", "temperature", "sleep"):
+        assert cmd in conn.commands, f"poll unexpectedly skipped {cmd}"
+
+
 def _make_flipping_client(conn: _FakeConn, flip_at: str) -> ColmiRingApiClient:
     """Build a client whose link reports ``user_waiting`` True after ``flip_at``.
 
@@ -573,6 +661,32 @@ def test_poll_stops_after_temperature_when_user_waits_mid_group3b() -> None:
     # The partial result keeps the live values and clears the history keys.
     assert result["battery_level"] == 80
     for key in ("sleep_stage", "prev_day"):
+        assert result[key] is None, f"partial poll left a non-None {key}"
+
+
+def test_poll_stops_after_sleep_when_user_waits_mid_group3b_spo2() -> None:
+    """A user transaction arriving after the sleep read stops the SpO2 read.
+
+    The SpO2 read is its own acquire at the end of group 3b with a yield check
+    before it, so a user transaction that lands while sleep is in flight is
+    served next: neither the 0x2A read nor the group-4 backfill runs.
+    """
+    conn = _FakeConn()
+    client = _make_flipping_client(conn, "sleep")
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # Groups 1, 2 and everything up to the sleep read ran...
+    for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history",
+                "temperature", "sleep"):
+        assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
+    # ...but the poll yielded at the sleep/SpO2 boundary.
+    assert "spo2_history" not in conn.commands, "poll ran SpO2 after yielding"
+    # The partial result keeps the live values and clears the history keys.
+    assert result["battery_level"] == 80
+    for key in ("spo2", "prev_day"):
         assert result[key] is None, f"partial poll left a non-None {key}"
 
 
