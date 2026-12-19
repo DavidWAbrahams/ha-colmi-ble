@@ -378,7 +378,9 @@ class _FakeConn:
             "mNewSleepProtocol": True,
         }
 
-    async def get_heart_rate_log(self):  # noqa: ANN201
+    async def get_heart_rate_log(self, _target=None):  # noqa: ANN001, ANN201
+        # The real method takes an optional target day (the group-4 previous-day
+        # backfill passes one); accept it so the extension path works.
         self.commands.append("hr_log")
         return None
 
@@ -804,6 +806,81 @@ def test_poll_stops_after_sleep_when_user_waits_mid_group3b_spo2() -> None:
     assert result["battery_level"] == 80
     for key in ("spo2", "prev_day"):
         assert result[key] is None, f"partial poll left a non-None {key}"
+
+
+def test_poll_stops_after_group2_when_user_waits_during_quick_groups() -> None:
+    """A user transaction landing mid groups 1-2 stops a full poll there.
+
+    The early exit ``if fast or user_waiting`` after the quick groups has
+    never been exercised with ``fast=False``: the before-group-1 test returns
+    even earlier, and the mid-group flips happen inside group 3. A flip right
+    after the heart-rate log (group 2's last command) drives exactly that
+    branch: the live values are kept, no history read runs, and the result is
+    partial so the coordinator carries previous history forward.
+    """
+    conn = _FakeConn()
+    client = _make_flipping_client(conn, "hr_log")
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False)
+    )
+
+    # The quick groups ran...
+    for cmd in ("battery", "steps", "set_time", "hr_log"):
+        assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
+    # ...but the poll yielded before the first history group.
+    history_cmds = {"stress", "hrv_history", "temperature", "sleep", "spo2_history"}
+    assert not (history_cmds & set(conn.commands)), (
+        f"poll ran history after yielding at the group-2 boundary: {conn.commands}"
+    )
+    # Live values present, history cleared, partial marker set.
+    assert result["battery_level"] == 80
+    for key in ("stress", "hrv", "skin_temperature", "sleep_stage", "spo2", "prev_day"):
+        assert result[key] is None, f"partial poll left a non-None {key}"
+    assert result["poll_partial"] is True
+
+
+def test_poll_stops_before_backfill_when_user_waits_after_spo2() -> None:
+    """A user transaction arriving after the SpO2 read stops the group-4 backfill.
+
+    The final yield check sits between group 3b and the previous-day backfill
+    extension, and no flipping test ever reaches it (earlier flips return
+    first). Driving it with ``include_previous_day=True`` makes group 4
+    observable: a complete poll reads the HR log twice (today + yesterday),
+    while one that yields at this boundary reads it only for today.
+    """
+    conn = _FakeConn()
+    client = _make_flipping_client(conn, "spo2_history")
+
+    result = asyncio.new_event_loop().run_until_complete(
+        client.async_get_data(fast=False, include_previous_day=True)
+    )
+
+    # Everything through the SpO2 read ran...
+    for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history",
+                "temperature", "sleep", "spo2_history"):
+        assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
+    # ...but group 4's previous-day queries (a second hr_log, steps and
+    # hrv_history) never started.
+    assert conn.commands.count("hr_log") == 1, (
+        f"backfill extension ran despite yielding: {conn.commands}"
+    )
+    assert conn.commands.count("steps") == 1
+    assert conn.commands.count("hrv_history") == 1
+    assert result["prev_day"] is None
+    assert result["poll_partial"] is True
+
+    # Contrast: the same poll without a waiting user runs the extension, so
+    # the count marker above really distinguishes the boundary, not a poll
+    # that never reaches group 4 for other reasons.
+    conn_full = _FakeConn()
+    client_full = _make_client(conn_full, user_waiting=False)
+    asyncio.new_event_loop().run_until_complete(
+        client_full.async_get_data(fast=False, include_previous_day=True)
+    )
+    assert conn_full.commands.count("hr_log") == 2, (
+        f"complete poll did not extend to the previous day: {conn_full.commands}"
+    )
 
 
 # ---------------------------------------------------------------------------
