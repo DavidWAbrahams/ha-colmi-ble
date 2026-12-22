@@ -46,6 +46,14 @@ People *love* thorough bug reports. I'm not even kidding.
 
 Use [black](https://github.com/ambv/black) to make sure the code follows the style.
 
+## Versioning
+
+[`manifest.json`](./custom_components/colmi_ring/manifest.json) carries the release version, and a
+git tag (`v<version>`) marks each shipped release. Bump only the last digit
+(the patch: `0.9.1` -> `0.9.2`) for fixes and small additions. Leave the
+middle digit alone unless the maintainer asks for it: `0.9.x` -> `0.10.0` is
+the maintainer's call, not an automatic consequence of a change.
+
 ## Test your code modification
 
 This custom component is based on [integration_blueprint template](https://github.com/ludeeus/integration_blueprint).
