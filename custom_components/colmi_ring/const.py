@@ -64,7 +64,7 @@ def clamp_ycbt_monitor_interval(value: object) -> int:
     or half-migrated entry never yields an out-of-range wire value.
     """
     try:
-        minutes = int(value)  # type: ignore[arg-type]
+        minutes = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         minutes = DEFAULT_YCBT_MONITOR_INTERVAL
     return max(YCBT_MONITOR_INTERVAL_MIN, min(YCBT_MONITOR_INTERVAL_MAX, minutes))
@@ -155,7 +155,7 @@ PROXIMITY_MIN_RSSI_MAX = -40
 def _clamp_int(value: object, *, low: int, high: int, fallback: int) -> int:
     """Coerce an option to an int in [low, high], falling back when unusable."""
     try:
-        number = int(value)  # type: ignore[arg-type]
+        number = int(value)  # type: ignore[call-overload]
     except (TypeError, ValueError):
         return fallback
     return max(low, min(high, number))

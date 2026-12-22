@@ -146,7 +146,7 @@ def _family_hint_from_discovery(info: BluetoothServiceInfo) -> str:
     return ""
 
 
-class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
+class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """Config flow for Blueprint."""
 
     # Version 3 added the device family; see async_migrate_entry in
@@ -294,13 +294,13 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         can suggest forgetting the device and power-cycling it.
         """
         if family == FAMILY_YCBT:
-            client: ColmiRingApiClient | YcbtRingApiClient = YcbtRingApiClient(
+            ycbt_client = YcbtRingApiClient(
                 hass=self.hass,
                 ring_address=ring_address,
             )
-            await client.async_probe_family()
+            await ycbt_client.async_probe_family()
         else:
-            client = ColmiRingApiClient(
+            colmi_client = ColmiRingApiClient(
                 hass=self.hass,
                 ring_address=ring_address,
             )
@@ -308,7 +308,7 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             # poll: proves the ring is reachable and speaks the Colmi
             # protocol in ~2-5s instead of ~30-90s. The first real poll
             # runs after the entry is set up (see __init__.py).
-            await client.async_probe_connection()
+            await colmi_client.async_probe_connection()
 
 
 class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):

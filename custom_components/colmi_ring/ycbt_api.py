@@ -401,7 +401,7 @@ class _YcbtConnection:
                 raise ColmiRingApiClientCommunicationError(msg)
             await asyncio.sleep(self._RESOLVE_POLL_S)
 
-    async def _async_connect(self) -> _YcbtConnection:
+    async def _async_connect(self) -> Self:
         target: BLEDevice = await self._async_resolve_device()
         try:
             self._client = await establish_connection(

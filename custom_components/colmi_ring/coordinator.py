@@ -89,6 +89,9 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching data from the API."""
 
     config_entry: ColmiRingConfigEntry
+    # Re-declared from HA's DataUpdateCoordinator (``timedelta | None``) so mypy
+    # can resolve reads that precede the first assignment in this class.
+    update_interval: timedelta | None
 
     # Communication failures inside one poll cycle: attempts and backoff.
     # The link is opened on demand for each poll (see SharedLink), so a
@@ -416,7 +419,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             return 0.0
 
         current = self.last_seen_source
-        if current in votes:
+        if current is not None and current in votes:
             incumbent_votes = votes[current]
             # A challenger may only take the credit away (a handover) when its
             # own newest sighting is fresh: the same advertisement reaches two
@@ -1082,7 +1085,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         it here retunes subsequent polls.
         """
         settings = data.get("hr_settings")
-        if self._is_ycbt:
+        if self._is_ycbt():
             # Yucheng family: no settings reply; the option the integration
             # pushes to the ring is the sampling interval.
             sample_minutes = self._ycbt_monitor_interval
@@ -1090,7 +1093,9 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             return
         else:
             sample_minutes = settings.interval
-        floor = self._YCBT_MIN_POLL_MINUTES if self._is_ycbt else self._MIN_POLL_MINUTES
+        floor = (
+            self._YCBT_MIN_POLL_MINUTES if self._is_ycbt() else self._MIN_POLL_MINUTES
+        )
         try:
             max_minutes = int(
                 self.config_entry.options.get(
@@ -1142,7 +1147,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             if isinstance(settings, HeartRateLogSettings)
             # Yucheng rings have no settings reply; Colmi rings that failed the
             # settings query fall back to a conservative typical interval.
-            else (self._ycbt_monitor_interval if self._is_ycbt else 15)
+            else (self._ycbt_monitor_interval if self._is_ycbt() else 15)
         )
         threshold = timedelta(minutes=stale_polls * poll_minutes + interval_minutes + 5)
         return datetime.now(tz=UTC) - timestamp > threshold

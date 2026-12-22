@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from homeassistant.components.bluetooth import (
     async_register_advertisement_callback,
@@ -171,6 +171,7 @@ async def async_setup_entry(
     # including the client construction, so even the first setup reads the
     # model name from durable storage.
     remember_advertisement_name(hass, entry)
+    client: ColmiRingApiClient | YcbtRingApiClient
     if family == FAMILY_YCBT:
         client = YcbtRingApiClient(
             hass=hass,
@@ -268,8 +269,10 @@ async def async_setup_entry(
     # coordinator needs to be able to ask whether the stream is holding the
     # connection. The switch and event entities appear for every Colmi setup;
     # the stream only runs while its switch is on.
+    # family == FAMILY_COLMI narrows client to ColmiRingApiClient at runtime;
+    # mypy cannot see that correlation, so assert it here instead.
     motion = (
-        MotionManager(hass, entry, client, coordinator)
+        MotionManager(hass, entry, cast("ColmiRingApiClient", client), coordinator)
         if family == FAMILY_COLMI
         else None
     )
@@ -280,7 +283,7 @@ async def async_setup_entry(
     # to "does this ring have touch" - the switch, the event entities and the
     # options flow all check it rather than re-deriving it.
     touch = (
-        TouchManager(hass, entry, client, coordinator)
+        TouchManager(hass, entry, cast("ColmiRingApiClient", client), coordinator)
         if family == FAMILY_COLMI and ring_has_touch(hass, entry)
         else None
     )

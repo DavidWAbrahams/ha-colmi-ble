@@ -70,7 +70,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Callable, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from bleak.backends.characteristic import BleakGATTCharacteristic
@@ -1063,7 +1063,7 @@ class _RingConnection:
 
     async def debug_subscribe_specific(
         self,
-        chars: list[BleakGATTCharacteristic],
+        chars: Sequence[BleakGATTCharacteristic],
         on_notify: Callable[[BleakGATTCharacteristic, bytearray], None],
     ) -> tuple[list[BleakGATTCharacteristic], list[BleakGATTCharacteristic]]:
         """
@@ -3540,13 +3540,15 @@ class ColmiRingApiClient:
                 # all answers in one window. The preference reads join only
                 # on a reconcile poll; otherwise the caches below are
                 # reported (see SETTINGS_RECONCILE_S).
-                reqs: list[tuple[bytearray, int]] = [
+                # (No annotation: the same name is annotated in the group-1
+                # block above; a second annotation is a mypy no-redef error.)
+                reqs = [
                     (
                         hr.read_heart_rate_packet(
                             date_utils.start_of_day(date_utils.now())
                         ),
                         hr.CMD_READ_HEART_RATE,
-                    ),  # noqa: E501
+                    ),
                 ]
                 if reconcile_config:
                     if supports_hrv is not False:

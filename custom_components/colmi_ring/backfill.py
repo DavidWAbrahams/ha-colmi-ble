@@ -132,7 +132,11 @@ def _cumulative_sport_series(
             running = 0.0
             last_value = None
             last_day = day
-        running += row[index]
+        # A heterogeneous tuple indexed by a runtime int yields the union of
+        # all column types; only the numeric columns are ever selected.
+        sample = row[index]
+        if isinstance(sample, (int, float)):
+            running += sample
         value = round(running)
         if value != last_value:
             series.append((row[0], value))
