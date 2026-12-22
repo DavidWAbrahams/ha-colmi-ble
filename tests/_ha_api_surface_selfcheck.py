@@ -46,8 +46,69 @@ def _load(module: str, errors: list[str]):
     return _MOD_CACHE[module]
 
 
+def _guarded_import_lines(tree: ast.Module) -> set[int]:
+    """Lines of imports wrapped in ``try: ... except ImportError`` shims.
+
+    Version-compatibility imports (a name that exists only on some HA releases,
+    with a fallback) are intentional; the audit must not flag either branch.
+    """
+    guarded: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        if not any(
+            _handler_catches_import_error(h) for h in node.handlers
+        ):
+            continue
+        for stmt in ast.walk(node):
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                guarded.add(stmt.lineno)
+    return guarded
+
+
+def _handler_catches_import_error(handler: ast.ExceptHandler) -> bool:
+    exc = handler.type
+    if exc is None:
+        return True
+    names = {exc.id} if isinstance(exc, ast.Name) else set()
+    if isinstance(exc, ast.Tuple):
+        names = {e.id for e in exc.elts if isinstance(e, ast.Name)}
+    return any(n in ("ImportError", "ModuleNotFoundError") for n in names)
+
+
+def _handle_from_import(
+    path: Path, node: ast.ImportFrom, aliases: dict[str, str], errors: list[str]
+) -> None:
+    mod = _load(node.module, errors)
+    if mod is None:
+        return
+    for a in node.names:
+        if a.name == "*":
+            continue
+        # ``from pkg import member`` where member is a not-yet-imported
+        # submodule: import it before flagging, and record the module
+        # alias (with or without ``as``) so attribute chains off it get
+        # checked too (``area_registry.EVENT_...``).
+        if not hasattr(mod, a.name):
+            try:
+                importlib.import_module(f"{node.module}.{a.name}")
+            except Exception:  # noqa: BLE001, S110
+                pass
+        if not hasattr(mod, a.name):
+            errors.append(
+                f"{path}:{node.lineno}: from {node.module} import "
+                f"{a.name!r} -- {node.module}.{a.name} does not exist"
+            )
+        elif isinstance(getattr(mod, a.name, None), types.ModuleType) or (
+            importlib.util.find_spec(f"{node.module}.{a.name}") is not None
+        ):
+            bound = a.asname or a.name
+            aliases[bound] = f"{node.module}.{a.name}"
+
+
 def _check_file(path: Path, errors: list[str]) -> None:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    guarded = _guarded_import_lines(tree)
 
     # name -> importable module path, for names bound to whole modules.
     aliases: dict[str, str] = {}
@@ -62,36 +123,14 @@ def _check_file(path: Path, errors: list[str]) -> None:
                 # Plain ``import homeassistant.helpers.area_registry`` binds only
                 # the root; the chain walk below resolves the deeper prefix.
                 aliases.setdefault(a.name.split(".")[0], a.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            if node.level or not node.module:
-                continue
-            if node.module.split(".", 1)[0] not in _WATCH_ROOTS:
-                continue
-            mod = _load(node.module, errors)
-            if mod is None:
-                continue
-            for a in node.names:
-                if a.name == "*":
-                    continue
-                # ``from pkg import member`` where member is a not-yet-imported
-                # submodule: import it before flagging, and record the module
-                # alias (with or without ``as``) so attribute chains off it get
-                # checked too (``area_registry.EVENT_...``).
-                if not hasattr(mod, a.name):
-                    try:
-                        importlib.import_module(f"{node.module}.{a.name}")
-                    except Exception:  # noqa: BLE001
-                        pass
-                if not hasattr(mod, a.name):
-                    errors.append(
-                        f"{path}:{node.lineno}: from {node.module} import "
-                        f"{a.name!r} -- {node.module}.{a.name} does not exist"
-                    )
-                elif isinstance(getattr(mod, a.name, None), types.ModuleType) or (
-                    importlib.util.find_spec(f"{node.module}.{a.name}") is not None
-                ):
-                    bound = a.asname or a.name
-                    aliases[bound] = f"{node.module}.{a.name}"
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and not node.level
+            and node.module
+            and node.module.split(".", 1)[0] in _WATCH_ROOTS
+            and node.lineno not in guarded
+        ):
+            _handle_from_import(path, node, aliases, errors)
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute):

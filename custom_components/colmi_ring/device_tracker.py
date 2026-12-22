@@ -18,8 +18,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from homeassistant.components.device_tracker import SourceType
-from homeassistant.components.device_tracker.config_entry import BaseScannerEntity
 from homeassistant.core import HomeAssistant, callback
+
+# ``BaseScannerEntity`` lives in device_tracker.config_entry on HA <= 2025.x;
+# 2026.x removed the re-export there (ImportError on setup of every entry,
+# 2026-12) and exposes it on the device_tracker package root. Import from the
+# root, falling back to the historical location for older cores.
+try:
+    from homeassistant.components.device_tracker import BaseScannerEntity
+except ImportError:
+    from homeassistant.components.device_tracker.config_entry import (
+        BaseScannerEntity,
+    )
 
 from .entity import ColmiRingEntity
 from .proximity import proxy_name
