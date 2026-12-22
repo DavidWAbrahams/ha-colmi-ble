@@ -301,8 +301,10 @@ class TouchManager:
         if session is None:
             # Still connecting: finish now so the switch reflects reality, and
             # _on_touch_session will close the session that opens afterwards.
+            # No coordinator refresh: touch is a shared lease, so no poll was
+            # blocked while it ran (or while it tried to), and the normal
+            # polling cadence already covers everything it might report.
             self._set_listening(False)
-            self._request_refresh()
             return
         session.request_stop(reason)
 
@@ -503,9 +505,9 @@ class TouchManager:
     @callback
     def _auto_off(self, _now: Any) -> None:
         # Undecorated this would be an Executor job like the tap timer above:
-        # async_stop reaches _request_refresh, which calls async_create_task,
-        # and a session-end refresh from a worker thread is the same
-        # thread-safety violation one tap-event away.
+        # async_stop touches the session and the state listeners, and running
+        # that from a worker thread is the same thread-safety violation one
+        # tap-event away.
         self._timer = None
         if not self._want_touch:
             return
@@ -536,7 +538,13 @@ class TouchManager:
             # The client gave up on its own, so the switch must not stay on.
             self._want_touch = False
         self._set_listening(False)
-        self._request_refresh()
+        # No coordinator refresh, deliberately: touch runs on a *shared* lease,
+        # so unlike the exclusive RAW stream it never blocked a poll, and an
+        # ordinary session end (auto-off, user toggle, firmware-off) carries no
+        # new sensor data. The scheduled poll covers anything the ring picked
+        # up meanwhile; a poll is only ever kicked by paths that actually
+        # observed something (async_note_new_data) or that a blocked poll is
+        # owed a catch-up (motion stream teardown, back-in-range advertisement).
 
     def _set_listening(self, listening: bool) -> None:
         if self.is_listening == listening:
@@ -548,17 +556,3 @@ class TouchManager:
             except Exception:  # noqa: BLE001
                 LOGGER.exception("Colmi ring touch state listener raised")
 
-    def _request_refresh(self) -> None:
-        """
-        Kick the coordinator now that the session has ended.
-
-        The call sites are synchronous, so the refresh coroutine has to be
-        handed to the event loop instead of merely created (which would warn
-        "coroutine ... was never awaited"). Touch is a shared lease, so no
-        poll was blocked while it ran, but a session that died over a long
-        walk is still the moment the user wants fresh data.
-        """
-        self._hass.async_create_task(
-            self._coordinator.async_request_refresh(),
-            "colmi_ring_post_touch_refresh",
-        )

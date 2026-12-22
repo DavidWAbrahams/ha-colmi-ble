@@ -29,6 +29,7 @@ from custom_components.colmi_ring.coordinator import (
     _Sighting,
 )
 from custom_components.colmi_ring.motion_manager import MotionManager
+from custom_components.colmi_ring.touch_manager import TouchManager
 
 # ---------------------------------------------------------------------------
 # Helpers / fakes
@@ -138,6 +139,53 @@ def test_motion_refresh_runs_and_clears_flag_when_poll_blocked() -> None:
     assert name == "colmi_ring_post_stream_refresh"
     # The flag was consumed so a second stream end will not re-trigger.
     assert coord._poll_blocked_by_stream is False
+
+
+def _make_touch_manager() -> tuple[TouchManager, _FakeHass]:
+    """TouchManager wired just enough for its teardown paths to run.
+
+    ``TouchManager.__init__`` reads config entries and coordinator options,
+    none of which the teardown logic under test touches; the attributes the
+    teardown actually reads/writes are set here directly.
+    """
+    hass = _FakeHass()
+    manager = TouchManager.__new__(TouchManager)
+    manager._hass = hass
+    manager._coordinator = _make_coordinator()
+    manager._session = None
+    manager._timer = None
+    manager._tap_timer = None
+    manager._pending_tap = None
+    manager._pending_tap_count = 0
+    manager._want_touch = True
+    manager.is_listening = True
+    manager._state_listeners = []
+    manager._event_listeners = []
+    return manager, hass
+
+
+def test_touch_teardown_creates_no_refresh() -> None:
+    """Ending a touch session must not, on its own, trigger a poll.
+
+    Touch is a shared lease: polling continues normally while it runs, so no
+    poll was blocked and a session end carries no new sensor data. The
+    catch-up refresh belongs to the exclusive-stream path only.
+    """
+    manager, hass = _make_touch_manager()
+
+    # The task-side teardown (session ended on its own, or after request_stop).
+    manager.async_notify_touch_finished()
+
+    assert hass.created_tasks == []
+    assert manager.is_listening is False
+    assert manager._want_touch is False
+
+    # And the "turned off while still connecting" path in async_stop.
+    manager2, hass2 = _make_touch_manager()
+    manager2.async_stop(reason="user")
+
+    assert hass2.created_tasks == []
+    assert manager2.is_listening is False
 
 
 def test_poll_blocked_flag_set_by_holds_link_gate() -> None:
