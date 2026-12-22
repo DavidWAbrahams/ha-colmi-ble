@@ -441,8 +441,15 @@ class ColmiRingLastSeenBySensor(ColmiRingEntity, SensorEntity):
     records room changes rather than radio noise.
 
     Push-driven like the Last Seen sensor, but state changes only when the
-    credit moves, so history stays sparse. Deliberately enabled by default:
-    unlike the per-second Last Seen entity, its cost is negligible.
+    credit moves, so history stays sparse.
+
+    Disabled by default: the Area / Area Last Seen sensors answer the question
+    most users actually ask ("which room is it in") in the friendly form,
+    whereas this one names the *proxy*, which matters mainly when debugging the
+    vote itself. The default only applies to registry entries that do not exist
+    yet, so installations that already have the entity enabled keep it enabled
+    (the registry stores their choice) - exactly the migration we want, with no
+    code to run for it.
 
     GATT notifications (while a link is open) carry no source, so during a
     poll or stream the value is simply retained between advertisements.
@@ -453,6 +460,7 @@ class ColmiRingLastSeenBySensor(ColmiRingEntity, SensorEntity):
     # top-K proximity vote, not literally the last advertiser.
     _attr_name = "Seen by"
     _attr_icon = "mdi:bluetooth-audio"
+    _attr_entity_registry_enabled_default = False
 
     def __init__(
         self, hass: HomeAssistant, coordinator: ColmiRingDataUpdateCoordinator
