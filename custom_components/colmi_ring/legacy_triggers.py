@@ -22,7 +22,7 @@ before this module existed) rather than a crash during setup.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from homeassistant.helpers import issue_registry as ir
 
@@ -35,6 +35,8 @@ from .const import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from homeassistant.core import HomeAssistant
 
 
@@ -88,7 +90,7 @@ def _entity_pairs(entities: object) -> list[tuple[str, object]]:
         return [(str(entity_id), entity) for entity_id, entity in items_fn()]
 
     pairs: list[tuple[str, object]] = []
-    for entity in entities:  # type: ignore[assignment]
+    for entity in cast("Iterable[object]", entities):
         entity_id = getattr(entity, "entity_id", None)
         if isinstance(entity_id, str) and entity_id:
             pairs.append((entity_id, entity))

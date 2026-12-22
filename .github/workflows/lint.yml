@@ -19,7 +19,7 @@ jobs:
         - name: "Set up Python"
           uses: actions/setup-python@v7.1.0
           with:
-            python-version: "3.13"
+            python-version: "3.14"
             cache: "pip"
 
         - name: "Install requirements"
@@ -30,3 +30,6 @@ jobs:
 
         - name: "Format"
           run: python3 -m ruff format . --check
+
+        - name: "Type check"
+          run: python3 -m mypy
