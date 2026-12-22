@@ -76,8 +76,10 @@ ignore = [
     "INP001", # tests/ is intentionally not a package (pytest rootdir)
     "PLC", "PLR", "PLW", # complexity/repetition are acceptable in checks
     "RUF", # collection-sugar preferences are not worth churn here
+    "S110", # optional-submodule import probes deliberately swallow ImportError
     "SIM", # simplification pressure would obscure test intent
     "SLF001", # tests poke at codec internals on purpose
+    "T", # the *_selfcheck harnesses report findings on the console
     "TC", # typing imports stay at runtime; no TYPE_CHECKING ceremony in tests
 ]
 

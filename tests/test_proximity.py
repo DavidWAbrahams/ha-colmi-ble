@@ -420,28 +420,25 @@ def _make_tracking_coord():
     return coord
 
 
-def test_start_area_tracking_uses_bus_event_not_missing_helper(monkeypatch):
-    """Setup-safe: listens on the area event bus; no version-gated helper."""
+def test_start_area_tracking_uses_bus_events_not_missing_helpers(monkeypatch):
+    """Setup-safe: both registries are watched via bus events; no listen helpers.
+
+    The registry fakes deliberately lack any ``async_listen`` attribute: the
+    real modules have none, and the 2026-12 bug was calling one. A missing
+    attribute here must raise AttributeError, as on the real modules.
+    """
     monkeypatch.setattr(
         coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
     )
-    # The real area_registry surface: EVENT constant yes, a listen helper no.
-    # (Deliberately not a SimpleNamespace with __getattr__ - a missing
-    # attribute must raise, as it does on the real module.)
     monkeypatch.setattr(
         coordinator_module,
         "area_registry_helper",
         SimpleNamespace(EVENT_AREA_REGISTRY_UPDATED="area_registry_updated"),
     )
-    dev_listened: list[tuple] = []
     monkeypatch.setattr(
         coordinator_module,
         "device_registry_helper",
-        SimpleNamespace(
-            async_listen=lambda hass, handler: (
-                dev_listened.append((hass, handler)) or (lambda: None)
-            )
-        ),
+        SimpleNamespace(EVENT_DEVICE_REGISTRY_UPDATED="device_registry_updated"),
     )
     coord = _make_tracking_coord()
 
@@ -449,9 +446,9 @@ def test_start_area_tracking_uses_bus_event_not_missing_helper(monkeypatch):
     coord.async_start_area_tracking()
 
     assert [(et, h) for et, h in coord.hass.bus.listened] == [
-        ("area_registry_updated", coord._async_on_registry_change)
+        ("area_registry_updated", coord._async_on_registry_change),
+        ("device_registry_updated", coord._async_on_registry_change),
     ]
-    assert dev_listened == [(coord.hass, coord._async_on_registry_change)]
 
 
 def test_registry_change_listener_re_resolves_and_pushes(monkeypatch):
@@ -470,13 +467,17 @@ def test_registry_change_listener_re_resolves_and_pushes(monkeypatch):
     monkeypatch.setattr(
         coordinator_module,
         "device_registry_helper",
-        SimpleNamespace(async_listen=lambda hass, handler: lambda: None),
+        SimpleNamespace(EVENT_DEVICE_REGISTRY_UPDATED="device_registry_updated"),
     )
     coord = _make_tracking_coord()
     seen: list[object] = []
     coord._seen_listeners.append(seen.append)
 
     coord.async_start_area_tracking()
+    assert [et for et, _ in coord.hass.bus.listened] == [
+        "area_registry_updated",
+        "device_registry_updated",
+    ]
     event_type, handler = coord.hass.bus.listened[0]
     assert event_type == "area_registry_updated"
     calls.clear()  # setup's own resolve already ran; isolate the handler
