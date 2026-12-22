@@ -188,12 +188,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # history groups (a fresh-sample notice only needs the live log);
         # consumed and cleared by _async_try_poll.
         self._pending_fast_poll = False
-        # Set when a scheduled poll was skipped because the motion stream
-        # held the link exclusively; the motion manager reads it on stream
-        # end to decide whether a catch-up poll is actually needed. A stream
-        # shorter than the poll interval never blocks a poll, so the flag
-        # stays False and no post-stream refresh runs.
-        self._poll_blocked_by_stream = False
         # Set when a scheduled poll was skipped because the ring is absent
         # (link closed and no advertisement within PROXIMITY_MAX_AGE_S, see
         # _ring_absent). The next advertisement clears it and schedules the
@@ -847,17 +841,12 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         if self.motion is not None and self.motion.holds_link:
             # The RAW motion stream holds the ring's single GATT link
             # exclusively. Rather than fight it for the connection, keep the
-            # last known values and resume as soon as it closes (the manager
-            # refreshes us). History backfill pauses too, which is harmless: it
+            # last known values and resume on the next scheduled tick once it
+            # closes. History backfill pauses too, which is harmless: it
             # is idempotent and picks the backlog up on the next real poll.
             # Wave detection is deliberately absent from this gate: it shares
             # the link, and its commands only queue briefly behind the link's
             # transaction lock.
-            # Record that a poll was actually blocked, so the motion manager's
-            # post-stream refresh knows a catch-up poll is warranted. A stream
-            # that ends before any scheduled poll fires leaves this False and
-            # skips the refresh entirely.
-            self._poll_blocked_by_stream = True
             return self.data
         if self._ring_absent():
             # The ring is neither connected nor heard advertising: every

@@ -486,9 +486,9 @@ class MotionManager:
         if session is None:
             # Nothing open yet (still connecting): finish now so the switch
             # reflects reality, and the pending session will close itself when
-            # it opens (see _on_session).
+            # it opens (see _on_session). No coordinator refresh: an ordinary
+            # session end carries no new data.
             self._set_streaming(False)
-            self._request_refresh()
             return
         session.request_stop(reason)
 
@@ -570,8 +570,9 @@ class MotionManager:
         if session is None:
             # Still connecting: finish now so the switch reflects reality, and
             # _on_wave_session will close the session that opens afterwards.
+            # No coordinator refresh: wave shares the link, so nothing was
+            # blocked and an ordinary session end carries no new data.
             self._set_listening(False)
-            self._request_refresh()
             return
         session.request_stop(reason)
 
@@ -1045,14 +1046,22 @@ class MotionManager:
                 LOGGER.exception("Colmi ring stream state listener raised")
 
     def async_notify_stream_finished(self) -> None:
-        """Called once the stream task has returned: restore normal behaviour."""
+        """Called once the stream task has returned: restore normal behaviour.
+
+        Deliberately no coordinator refresh. There used to be a catch-up poll
+        here, gated on the coordinator having skipped a scheduled poll while
+        the stream held the link; it was removed. A session end is not an
+        event that carries data - the ring kept measuring meanwhile exactly
+        as it does between two scheduled polls, and the next scheduled tick
+        fetches whatever accumulated. Kicking a poll because a switch flipped
+        is how a background feature turns every user toggle into I/O.
+        """
         self._session = None
         self._cancel_stream_timers()
         if self._want_stream:
             # The client gave up on its own (it could not open a stream at all).
             self._want_stream = False
         self._set_streaming(False)
-        self._request_refresh()
 
     def async_notify_wave_finished(self) -> None:
         """Called once the wave task has returned: restore normal behaviour."""
@@ -1062,7 +1071,6 @@ class MotionManager:
             # The client gave up on its own, so the switch must not stay on.
             self._want_wave = False
         self._set_listening(False)
-        self._request_refresh()
 
     def _set_listening(self, listening: bool) -> None:
         if self.is_listening == listening:
@@ -1074,30 +1082,3 @@ class MotionManager:
             except Exception:  # noqa: BLE001
                 LOGGER.exception("Colmi ring wave state listener raised")
 
-    def _request_refresh(self) -> None:
-        """
-        Kick the coordinator now that the ring is free again — but only if a
-        poll was actually blocked by the stream.
-
-        A stream shorter than the poll interval never blocked a scheduled
-        poll (the coordinator's ``holds_link`` gate never fired), so the
-        frozen values are still fresh and a catch-up poll would be pure
-        overhead. The coordinator sets ``_poll_blocked_by_stream`` when a
-        refresh is skipped because the stream holds the link; this consumes
-        that flag and refreshes only when it is set.
-
-        Both call sites are synchronous, so the refresh coroutine has to be
-        handed to the event loop instead of merely created (which would warn
-        "coroutine ... was never awaited").
-        """
-        if not self._coordinator._poll_blocked_by_stream:
-            LOGGER.debug(
-                "Colmi ring stream ended without blocking a poll; "
-                "skipping the post-stream catch-up refresh"
-            )
-            return
-        self._coordinator._poll_blocked_by_stream = False
-        self._hass.async_create_task(
-            self._coordinator.async_request_refresh(),
-            "colmi_ring_post_stream_refresh",
-        )

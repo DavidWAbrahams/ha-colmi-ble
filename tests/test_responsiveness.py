@@ -70,7 +70,6 @@ def _make_coordinator(holds_link: bool = False) -> ColmiRingDataUpdateCoordinato
     real (closable) coroutine instead of an auto-dummy None.
     """
     coord = ColmiRingDataUpdateCoordinator.__new__(ColmiRingDataUpdateCoordinator)
-    coord._poll_blocked_by_stream = False
     coord._pending_fast_poll = False
     coord._notice_poll_at = None
     coord.motion = _FakeMotion(holds_link) if holds_link else None
@@ -87,58 +86,54 @@ def _make_coordinator(holds_link: bool = False) -> ColmiRingDataUpdateCoordinato
 
 
 # ---------------------------------------------------------------------------
-# 1. _poll_blocked_by_stream flag lifecycle
+# 1. Session teardown never kicks a poll
 # ---------------------------------------------------------------------------
 
 
-def test_poll_blocked_flag_starts_false() -> None:
-    """A fresh coordinator has never had a poll blocked by a stream."""
-    coord = _make_coordinator()
-    assert coord._poll_blocked_by_stream is False
+def _make_motion_manager() -> tuple[MotionManager, _FakeHass]:
+    """MotionManager wired just enough for its teardown paths to run.
 
-
-def test_motion_refresh_skipped_when_no_poll_blocked() -> None:
-    """A stream that never blocked a poll triggers no catch-up refresh.
-
-    This is the common case: streams are usually shorter than the poll
-    interval, so no scheduled poll was skipped and the frozen values are
-    still fresh. The post-stream refresh would be pure overhead.
+    The timer-cancel methods touch timers and probes the teardown logic does
+    not care about, so they are replaced with no-ops on the instance.
     """
     hass = _FakeHass()
-    coord = _make_coordinator()
-    coord._poll_blocked_by_stream = False
-
     manager = MotionManager.__new__(MotionManager)
     manager._hass = hass
-    manager._coordinator = coord
+    manager._coordinator = _make_coordinator()
+    manager._session = None
+    manager._wave_session = None
+    manager._want_stream = True
+    manager._want_wave = True
+    manager.is_streaming = True
+    manager.is_listening = True
+    manager._state_listeners = []
+    manager._wave_state_listeners = []
+    manager._sample_listeners = []
+    manager._cancel_stream_timers = lambda: None  # type: ignore[method-assign]
+    manager._cancel_wave_auto_off = lambda: None  # type: ignore[method-assign]
+    return manager, hass
 
-    manager._request_refresh()
 
-    # No task created: the refresh was correctly skipped.
+def test_motion_stream_teardown_creates_no_refresh() -> None:
+    """Ending the RAW stream or the wave listener must not trigger a poll.
+
+    The post-stream catch-up poll was removed entirely: a session end carries
+    no new data - the ring kept measuring exactly as between two scheduled
+    polls, and the next scheduled tick fetches whatever accumulated.
+    """
+    manager, hass = _make_motion_manager()
+
+    manager.async_notify_stream_finished()
+
     assert hass.created_tasks == []
-    # The flag stays False (nothing to consume).
-    assert coord._poll_blocked_by_stream is False
+    assert manager.is_streaming is False
+    assert manager._want_stream is False
 
+    manager.async_notify_wave_finished()
 
-def test_motion_refresh_runs_and_clears_flag_when_poll_blocked() -> None:
-    """When a poll WAS blocked, the stream end triggers one catch-up refresh
-    and consumes the flag so it does not fire again."""
-    hass = _FakeHass()
-    coord = _make_coordinator()
-    coord._poll_blocked_by_stream = True
-
-    manager = MotionManager.__new__(MotionManager)
-    manager._hass = hass
-    manager._coordinator = coord
-
-    manager._request_refresh()
-
-    # Exactly one refresh task was created, named for the post-stream refresh.
-    assert len(hass.created_tasks) == 1
-    _, name = hass.created_tasks[0]
-    assert name == "colmi_ring_post_stream_refresh"
-    # The flag was consumed so a second stream end will not re-trigger.
-    assert coord._poll_blocked_by_stream is False
+    assert hass.created_tasks == []
+    assert manager.is_listening is False
+    assert manager._want_wave is False
 
 
 def _make_touch_manager() -> tuple[TouchManager, _FakeHass]:
@@ -168,8 +163,7 @@ def test_touch_teardown_creates_no_refresh() -> None:
     """Ending a touch session must not, on its own, trigger a poll.
 
     Touch is a shared lease: polling continues normally while it runs, so no
-    poll was blocked and a session end carries no new sensor data. The
-    catch-up refresh belongs to the exclusive-stream path only.
+    poll was blocked and a session end carries no new sensor data.
     """
     manager, hass = _make_touch_manager()
 
@@ -188,14 +182,17 @@ def test_touch_teardown_creates_no_refresh() -> None:
     assert manager2.is_listening is False
 
 
-def test_poll_blocked_flag_set_by_holds_link_gate() -> None:
-    """The coordinator's holds_link gate records that a poll was blocked.
+def test_holds_link_gate_skips_poll_quietly() -> None:
+    """The coordinator's holds_link gate keeps last values and schedules nothing.
 
     Drives the real ``_async_update_data`` gate branch with a motion manager
-    that holds the link, and asserts the flag is raised. The rest of the poll
-    is short-circuited by the gate, so no client is needed.
+    that holds the link. The gate returns the frozen data; it no longer sets
+    any catch-up flag (the post-stream refresh it existed for is gone), and
+    the rest of the poll is short-circuited, so no client is needed.
     """
+    hass = _FakeHass()
     coord = _make_coordinator(holds_link=True)
+    coord.hass = hass
     coord.data = {"heart_rate": 70}  # last known values to return
 
     # _async_update_data returns early on holds_link before touching the
@@ -204,9 +201,12 @@ def test_poll_blocked_flag_set_by_holds_link_gate() -> None:
         coord._async_update_data()
     )
 
-    assert coord._poll_blocked_by_stream is True
-    # The gate returns the last known data unchanged.
+    # The gate returns the last known data unchanged, and creates no task.
+    # (The old _poll_blocked_by_stream catch-up flag it used to set is gone;
+    # asserting its absence is impossible here because conftest's stub base
+    # class fabricates any attribute, so the no-task check is the assertion.)
     assert result == {"heart_rate": 70}
+    assert hass.created_tasks == []
 
 
 # ---------------------------------------------------------------------------
