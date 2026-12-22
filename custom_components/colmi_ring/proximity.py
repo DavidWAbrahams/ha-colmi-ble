@@ -121,10 +121,13 @@ def resolve_proxy_area(hass: HomeAssistant, source: str) -> ProxyArea | None:
         # Area deleted while still referenced by the device entry.
         return ProxyArea(source=source, name=None, area_id=None, icon=None)
 
+    # Reuse the registry key rather than reading it back off the entry:
+    # AreaEntry.id/area_id was renamed across HA versions (2026.x removed the
+    # area_id attribute, crashing every advertisement callback, 2026-12).
     result = ProxyArea(
         source=source,
         name=area.name,
-        area_id=area.area_id,
+        area_id=area_id,
         icon=area.icon,
         floor_id=area.floor_id,
     )
@@ -134,7 +137,7 @@ def resolve_proxy_area(hass: HomeAssistant, source: str) -> ProxyArea | None:
             return ProxyArea(
                 source=source,
                 name=area.name,
-                area_id=area.area_id,
+                area_id=area_id,
                 icon=area.icon,
                 floor_id=area.floor_id,
                 floor_name=floor.name,
