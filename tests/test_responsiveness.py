@@ -70,7 +70,6 @@ def _make_coordinator(holds_link: bool = False) -> ColmiRingDataUpdateCoordinato
     real (closable) coroutine instead of an auto-dummy None.
     """
     coord = ColmiRingDataUpdateCoordinator.__new__(ColmiRingDataUpdateCoordinator)
-    coord._pending_fast_poll = False
     coord._notice_poll_at = None
     coord.motion = _FakeMotion(holds_link) if holds_link else None
     coord.ring_busy = None
@@ -197,8 +196,10 @@ def test_holds_link_gate_skips_poll_quietly() -> None:
 
     # _async_update_data returns early on holds_link before touching the
     # client, so this is safe to call with no runtime_data configured.
-    result = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
-        coord._async_update_data()
+    result = (
+        asyncio.get_event_loop_policy()
+        .new_event_loop()
+        .run_until_complete(coord._async_update_data())
     )
 
     # The gate returns the last known data unchanged, and creates no task.
@@ -214,16 +215,12 @@ def test_holds_link_gate_skips_poll_quietly() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_pending_fast_poll_starts_false() -> None:
-    coord = _make_coordinator()
-    assert coord._pending_fast_poll is False
+def test_doorbell_schedules_targeted_read_not_poll() -> None:
+    """A new-data doorbell schedules the targeted read, not a refresh.
 
-
-def test_doorbell_sets_pending_fast_poll() -> None:
-    """A new-data doorbell marks the next poll as fast (skip history groups).
-
-    The cooldown and busy gates must not be in the way for this test, so the
-    coordinator is built with no motion and nothing busy.
+    The task must be the doorbell's own coroutine (``*_notice_read``), never
+    ``async_request_refresh``: the announced metric is fetched with one
+    read, which must not disturb the coordinator's poll schedule.
     """
     hass = _FakeHass()
     coord = _make_coordinator()
@@ -231,13 +228,15 @@ def test_doorbell_sets_pending_fast_poll() -> None:
 
     coord.async_note_new_data("heart rate")
 
-    assert coord._pending_fast_poll is True
-    # A refresh task was scheduled (its body is closed by the fake hass).
+    # One task scheduled (its body is closed by the fake hass), named for
+    # the targeted read.
     assert len(hass.created_tasks) == 1
+    _, name = hass.created_tasks[0]
+    assert name == "colmi_ring_heart_rate_notice_read"
 
 
-def test_doorbell_cooldown_suppresses_second_fast_poll() -> None:
-    """The 60s cooldown coalesces a burst of announcements into one poll."""
+def test_doorbell_cooldown_suppresses_second_notice() -> None:
+    """The 60s cooldown coalesces a burst of announcements into one read."""
     hass = _FakeHass()
     coord = _make_coordinator()
     coord.hass = hass
@@ -252,7 +251,7 @@ def test_doorbell_cooldown_suppresses_second_fast_poll() -> None:
 
 
 def test_doorbell_skipped_while_ring_busy() -> None:
-    """No doorbell poll while an on-demand measurement owns the ring."""
+    """No doorbell read while an on-demand measurement owns the ring."""
     hass = _FakeHass()
     coord = _make_coordinator()
     coord.hass = hass
@@ -261,7 +260,6 @@ def test_doorbell_skipped_while_ring_busy() -> None:
     coord.async_note_new_data("heart rate")
 
     assert len(hass.created_tasks) == 0
-    assert coord._pending_fast_poll is False
 
 
 # ---------------------------------------------------------------------------
@@ -474,9 +472,7 @@ class _FakeConn:
         return []
 
 
-def _make_client(
-    conn: _FakeConn, *, user_waiting: bool = False
-) -> ColmiRingApiClient:
+def _make_client(conn: _FakeConn, *, user_waiting: bool = False) -> ColmiRingApiClient:
     """Build a client whose shared link yields ``conn`` for every acquire."""
     client = ColmiRingApiClient.__new__(ColmiRingApiClient)
     client._ring_address = "AA:BB:CC:DD:EE:FF"
@@ -539,61 +535,57 @@ def _link_for(conn: _FakeConn, *, user_waiting: bool = False) -> Any:  # noqa: A
     return _FakeLink()
 
 
-def test_fast_poll_skips_history_groups() -> None:
-    """A fast poll runs groups 1+2 only and never touches the history reads.
+def test_heart_rate_doorbell_read_is_targeted() -> None:
+    """The HR doorbell read issues exactly one command: the HR day log.
 
-    The stress/HRV/temperature/sleep commands (groups 3a/3b) must not appear
-    in the recorded command list, and the returned dict must carry None for
-    every history key while keeping the live values.
+    It must not run any other poll group - no battery, steps, set-time,
+    settings/prefs reconcile, or the other metrics' histories. The fake
+    answers with None (empty log), so the patch is empty by contract.
     """
     conn = _FakeConn()
     client = _make_client(conn)
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=True)
+    patch = asyncio.new_event_loop().run_until_complete(
+        client.async_read_doorbell_metric("heart rate")
     )
 
-    # Group 1 + 2 quick commands ran...
-    assert "battery" in conn.commands
-    assert "steps" in conn.commands
-    # set_time only runs on the first poll (to fetch the capability bitmap);
-    # subsequent polls use the cached bitmap and skip it. In this test the
-    # client is freshly created, so _capability_cache is None and set_time
-    # should have run.
-    assert "set_time" in conn.commands
-    assert "hr_log" in conn.commands
-    # ...and the history reads did not.
-    history_cmds = {"stress", "hrv_history", "temperature", "sleep", "spo2_history"}
-    assert not (history_cmds & set(conn.commands)), (
-        f"fast poll issued history commands: {conn.commands}"
-    )
-    # Nor did it re-read the cached settings/prefs: those reconcile only on
-    # scheduled polls (SETTINGS_RECONCILE_S); a doorbell poll must be quick.
-    config_cmds = {"hr_settings", "hrv_pref", "temp_pref", "spo2_pref"}
-    assert not (config_cmds & set(conn.commands)), (
-        f"fast poll re-read cached config: {conn.commands}"
+    assert conn.commands == ["hr_log"]
+    assert patch == {}
+
+
+def test_spo2_doorbell_read_is_targeted() -> None:
+    """The SpO2 doorbell read issues exactly one command: the SpO2 day log.
+
+    Same contract as the HR doorbell read above. The fake answers with an
+    empty history, so the patch is empty.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn)
+
+    patch = asyncio.new_event_loop().run_until_complete(
+        client.async_read_doorbell_metric("SpO2")
     )
 
-    # Live values are present; history keys are None.
-    assert result["battery_level"] == 80
-    assert result["heart_rate"] is None  # fake HR log returned None
-    for key in (
-        "stress",
-        "stress_timestamp",
-        "hrv",
-        "hrv_timestamp",
-        "skin_temperature",
-        "skin_temperature_timestamp",
-        "sleep_stage",
-        "sleep_stage_timestamp",
-        "spo2",
-        "spo2_timestamp",
-        "prev_day",
-    ):
-        assert result[key] is None, f"fast poll left a non-None {key}"
-    # The partial marker tells the coordinator to carry the previous history
-    # forward rather than blanking the sensors on a doorbell poll.
-    assert result["poll_partial"] is True
+    assert conn.commands == ["spo2_history"]
+    assert patch == {}
+
+
+def test_spo2_doorbell_read_skipped_when_pref_off() -> None:
+    """A ring whose Monitor SpO2 switch is off issues no read at all.
+
+    The preference cache already says the metric is not being recorded, so
+    even an (implausible) doorbell for it must not cost a link transaction.
+    """
+    conn = _FakeConn()
+    client = _make_client(conn)
+    client._spo2_pref_cache = False
+
+    patch = asyncio.new_event_loop().run_until_complete(
+        client.async_read_doorbell_metric("SpO2")
+    )
+
+    assert conn.commands == []
+    assert patch == {}
 
 
 def test_poll_skips_entirely_when_user_waiting_before_group1() -> None:
@@ -608,9 +600,7 @@ def test_poll_skips_entirely_when_user_waiting_before_group1() -> None:
     conn = _FakeConn()
     client = _make_client(conn, user_waiting=True)
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # No group ran: not even the quick group-1 commands.
     assert conn.commands == [], (
@@ -640,9 +630,7 @@ def test_full_poll_includes_history_keys() -> None:
     conn = _FakeConn()
     client = _make_client(conn, user_waiting=False)
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # Every history key is present in a full poll's result, and the SpO2
     # big-data read ran alongside the other history reads.
@@ -684,9 +672,7 @@ def test_full_poll_skips_history_reads_whose_monitoring_is_off() -> None:
     )
     client = _make_client(conn, user_waiting=False)
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     skipped = {"stress", "hrv_history", "temperature", "spo2_history"}
     # None of the pref-gated reads ran...
@@ -721,9 +707,7 @@ def test_poll_skips_spo2_history_from_cached_pref_false() -> None:
     client._spo2_pref_cache = False
     client._config_read_at = time.monotonic()  # cache is fresh: no reconcile
 
-    asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     assert "spo2_history" not in conn.commands, (
         f"poll read SpO2 history despite cached pref False: {conn.commands}"
@@ -789,9 +773,7 @@ def test_poll_stops_after_stress_when_user_waits_mid_group3a() -> None:
     conn = _FakeConn()
     client = _make_flipping_client(conn, "stress")
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # Groups 1, 2 and the stress read ran...
     for cmd in ("battery", "steps", "hr_log", "stress"):
@@ -817,9 +799,7 @@ def test_poll_stops_after_temperature_when_user_waits_mid_group3b() -> None:
     conn = _FakeConn()
     client = _make_flipping_client(conn, "temperature")
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # Groups 1, 2, the stress/HRV reads and the temperature read ran...
     for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history", "temperature"):
@@ -842,13 +822,18 @@ def test_poll_stops_after_sleep_when_user_waits_mid_group3b_spo2() -> None:
     conn = _FakeConn()
     client = _make_flipping_client(conn, "sleep")
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # Groups 1, 2 and everything up to the sleep read ran...
-    for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history",
-                "temperature", "sleep"):
+    for cmd in (
+        "battery",
+        "steps",
+        "hr_log",
+        "stress",
+        "hrv_history",
+        "temperature",
+        "sleep",
+    ):
         assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
     # ...but the poll yielded at the sleep/SpO2 boundary.
     assert "spo2_history" not in conn.commands, "poll ran SpO2 after yielding"
@@ -871,9 +856,7 @@ def test_poll_stops_after_group2_when_user_waits_during_quick_groups() -> None:
     conn = _FakeConn()
     client = _make_flipping_client(conn, "hr_log")
 
-    result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False)
-    )
+    result = asyncio.new_event_loop().run_until_complete(client.async_get_data())
 
     # The quick groups ran...
     for cmd in ("battery", "steps", "set_time", "hr_log"):
@@ -903,12 +886,20 @@ def test_poll_stops_before_backfill_when_user_waits_after_spo2() -> None:
     client = _make_flipping_client(conn, "spo2_history")
 
     result = asyncio.new_event_loop().run_until_complete(
-        client.async_get_data(fast=False, include_previous_day=True)
+        client.async_get_data(include_previous_day=True)
     )
 
     # Everything through the SpO2 read ran...
-    for cmd in ("battery", "steps", "hr_log", "stress", "hrv_history",
-                "temperature", "sleep", "spo2_history"):
+    for cmd in (
+        "battery",
+        "steps",
+        "hr_log",
+        "stress",
+        "hrv_history",
+        "temperature",
+        "sleep",
+        "spo2_history",
+    ):
         assert cmd in conn.commands, f"expected {cmd} in {conn.commands}"
     # ...but group 4's previous-day queries (a second hr_log, steps and
     # hrv_history) never started.
@@ -926,7 +917,7 @@ def test_poll_stops_before_backfill_when_user_waits_after_spo2() -> None:
     conn_full = _FakeConn()
     client_full = _make_client(conn_full, user_waiting=False)
     asyncio.new_event_loop().run_until_complete(
-        client_full.async_get_data(fast=False, include_previous_day=True)
+        client_full.async_get_data(include_previous_day=True)
     )
     assert conn_full.commands.count("hr_log") == 2, (
         f"complete poll did not extend to the previous day: {conn_full.commands}"
@@ -1145,31 +1136,36 @@ def test_async_patch_preferences_noop_without_data() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_both_clients_accept_fast_keyword() -> None:
-    """Both client families' ``async_get_data`` accept the same keywords.
+def test_both_clients_share_doorbell_and_poll_signatures() -> None:
+    """Both client families expose the methods the coordinator calls.
 
-    The coordinator calls ``async_get_data(include_previous_day=...,
-    fast=...)`` on whichever client the entry uses, so a parameter added to
-    one family but not the other raises ``TypeError`` at poll time (the bug
-    behind "YcbtRingApiClient.async_get_data() got an unexpected keyword
-    argument 'fast'"). This guards the two signatures stay in step.
+    The coordinator calls ``async_get_data(include_previous_day=...)`` and
+    ``async_read_doorbell_metric(metric)`` on whichever client the entry
+    uses, so a method or parameter present on one family but not the other
+    raises ``TypeError``/``AttributeError`` at run time (the bug behind the
+    historical "YcbtRingApiClient.async_get_data() got an unexpected keyword
+    argument 'fast'"). This guards the two surfaces stay in step.
     """
     import inspect
 
     from custom_components.colmi_ring.api import ColmiRingApiClient
     from custom_components.colmi_ring.ycbt_api import YcbtRingApiClient
 
-    colmi_params = set(
-        inspect.signature(ColmiRingApiClient.async_get_data).parameters
-    )
-    ycbt_params = set(
-        inspect.signature(YcbtRingApiClient.async_get_data).parameters
-    )
+    for method in ("async_get_data", "async_read_doorbell_metric"):
+        assert hasattr(ColmiRingApiClient, method), f"Colmi client missing {method}"
+        assert hasattr(YcbtRingApiClient, method), f"YCBT client missing {method}"
 
-    # Every keyword the coordinator passes must exist on both clients.
-    for keyword in ("include_previous_day", "fast"):
+    colmi_params = set(inspect.signature(ColmiRingApiClient.async_get_data).parameters)
+    ycbt_params = set(inspect.signature(YcbtRingApiClient.async_get_data).parameters)
+
+    # Every keyword the coordinator calls with must exist on both clients.
+    for keyword in ("include_previous_day",):
         assert keyword in colmi_params, f"Colmi client missing {keyword}"
         assert keyword in ycbt_params, f"YCBT client missing {keyword}"
+
+    # ``fast`` is gone from both: doorbells no longer trigger polls.
+    assert "fast" not in colmi_params
+    assert "fast" not in ycbt_params
 
 
 # ---------------------------------------------------------------------------
@@ -1238,7 +1234,8 @@ def _make_presence_coordinator(
     if sight_age_s is not None:
         coord._sightings.append(
             _Sighting(
-                when=time.monotonic() - sight_age_s, source="AA:BB:CC:00:00:01",
+                when=time.monotonic() - sight_age_s,
+                source="AA:BB:CC:00:00:01",
                 signal=-60,
             ),
         )

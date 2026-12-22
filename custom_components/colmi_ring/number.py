@@ -220,4 +220,8 @@ class ColmiRingHrIntervalNumber(ColmiRingEntity, NumberEntity):
                 "Colmi ring HR logging settings now: %s",
                 result,
             )
-            await self.coordinator.async_request_refresh()
+            # No coordinator refresh: async_set_hr_log_settings already read
+            # the settings back on the same acquired link, so ``result`` is
+            # the ring's confirmed state. Fold it into the cached data so the
+            # entity (and the poll-interval adaptation) see it immediately.
+            self.coordinator.async_patch_preferences(hr_settings=result)

@@ -542,9 +542,9 @@ class TouchManager:
         # so unlike the exclusive RAW stream it never blocked a poll, and an
         # ordinary session end (auto-off, user toggle, firmware-off) carries no
         # new sensor data. The scheduled poll covers anything the ring picked
-        # up meanwhile; a poll is only ever kicked by paths that actually
-        # observed something (async_note_new_data) or that a blocked poll is
-        # owed a catch-up (motion stream teardown, back-in-range advertisement).
+        # up meanwhile; a poll is only ever kicked by the schedule, by the
+        # back-in-range advertisement that replaces a skipped tick, or by a
+        # 0x73 doorbell - which now does a targeted read, not a poll.
 
     def _set_listening(self, listening: bool) -> None:
         if self.is_listening == listening:
@@ -555,4 +555,3 @@ class TouchManager:
                 listener(listening)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("Colmi ring touch state listener raised")
-

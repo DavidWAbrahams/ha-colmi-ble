@@ -481,6 +481,45 @@ def _recent_steps_active(
     return newest[1] > threshold
 
 
+def _hr_log_fragment(
+    log: hr.HeartRateLog, settings: hr_settings.HeartRateLogSettings | None
+) -> tuple[int | None, datetime | None, list[tuple[datetime, int]], bool]:
+    """
+    Extract (heart_rate, timestamp, hr_entries, hr_zero_reading) from a log.
+
+    Shared by the scheduled poll's group 2 and the doorbell's targeted read so
+    both derive the live value from the ring's slot grid identically. Heart
+    rate is logged on the ring's own slot grid (5-min slots on R02-class
+    firmware; the sampling interval itself on the R08), so many slots are 0
+    and must be filtered out before picking the latest.
+    """
+    all_slots = log.heart_rates_with_times()
+    entries = [r for r in all_slots if r[0] > 0]
+    # Whole-day (timestamp, bpm) series for the backfill manager.
+    hr_entries = sorted(((ts, bpm) for bpm, ts in entries), key=lambda x: x[0])
+    # Off-finger evidence only from a *new* zero-bpm sample; index
+    # is clamped to now because the ring can transmit its whole day
+    # of slots and the parser's is-today cleanup zeroes (but does
+    # not shrink) the future ones.
+    interval = settings.interval if settings else 15
+    slot_range = log.range
+    # Slots started so far today (slot k covers minutes
+    # range*k..range*(k+1)-1). minutes_so_far() is "minutes + 1",
+    # so subtract it back before dividing: otherwise the clamp can
+    # admit a not-yet-started slot, inflating the zero-evidence
+    # gap by a spurious slot.
+    slots_now = date_utils.minutes_so_far(date_utils.now()) - 1
+    filled = min(max(log.index, 0), len(all_slots), slots_now // slot_range + 1)
+    hr_zero_reading = _latest_sample_is_zero(
+        all_slots, entries, filled, interval, slot_range
+    )
+    heart_rate: int | None = None
+    heart_rate_timestamp: datetime | None = None
+    if entries:
+        heart_rate, heart_rate_timestamp = max(entries, key=lambda x: x[1])
+    return heart_rate, heart_rate_timestamp, hr_entries, hr_zero_reading
+
+
 def _latest_sample_is_zero(
     all_slots: list[tuple[int, datetime]],
     entries: list[tuple[int, datetime]],
@@ -3173,7 +3212,6 @@ class ColmiRingApiClient:
         # feature. PLR0911 (return count) comes from the per-group yield points.
         self,
         include_previous_day: bool = False,
-        fast: bool = False,
     ) -> dict[str, Any]:
         """
         Return the latest heart rate plus the ring's HR logging settings.
@@ -3186,11 +3224,10 @@ class ColmiRingApiClient:
         (``hr_entries``/``sport_bins``) with yesterday's UTC-day ring log;
         the live sensor values stay strictly today-based.
 
-        ``fast`` skips the slow history groups (stress/HRV/temperature/
-        sleep big-data reads and the previous-day extension), keeping only
-        the quick queries and the heart-rate log. Used by doorbell-triggered
-        polls that only need to catch up on a fresh live sample; the full
-        histories refresh on the next scheduled poll.
+        The only caller is the coordinator's scheduled poll. A 0x73
+        doorbell announcement no longer triggers a poll of any shape; it
+        goes to :meth:`async_read_doorbell_metric`, which reads that one
+        metric alone.
         """
         heart_rate: int | None = None
         heart_rate_timestamp: datetime | None = None
@@ -3263,10 +3300,8 @@ class ColmiRingApiClient:
         _poll_start = time.monotonic()
         # Re-read the cached settings/prefs only when they are missing or
         # older than SETTINGS_RECONCILE_S (they change only through this
-        # client, whose write paths refresh the caches). A fast (doorbell)
-        # poll never reconciles: it exists to grab the live log quickly, and
-        # the scheduled polls keep the cache fresh.
-        reconcile_config = not fast and (
+        # client, whose write paths refresh the caches).
+        reconcile_config = (
             self._config_read_at is None
             or _poll_start - self._config_read_at >= SETTINGS_RECONCILE_S
         )
@@ -3316,8 +3351,8 @@ class ColmiRingApiClient:
                 # Tells the coordinator this poll skipped groups, so its None
                 # history keys are "not read yet" rather than "ring has none"
                 # and the previous values should be carried forward. A partial
-                # result comes from a fast (doorbell) poll or a full poll that
-                # yielded to a waiting user transaction.
+                # result comes from a poll that yielded to a waiting user
+                # transaction.
                 "poll_partial": not full,
             }
 
@@ -3640,36 +3675,12 @@ class ColmiRingApiClient:
                         self._ring_address,
                     )
             if isinstance(log, hr.HeartRateLog):
-                # Heart rate is logged on the ring's own slot grid (5-min
-                # slots on R02-class firmware; the sampling interval itself
-                # on the R08), so many slots are 0 and must be filtered out
-                # before picking the latest.
-                all_slots = log.heart_rates_with_times()
-                entries = [r for r in all_slots if r[0] > 0]
-                # Whole-day (timestamp, bpm) series for the backfill manager.
-                hr_entries = sorted(
-                    ((ts, bpm) for bpm, ts in entries), key=lambda x: x[0]
-                )
-                # Off-finger evidence only from a *new* zero-bpm sample; index
-                # is clamped to now because the ring can transmit its whole day
-                # of slots and the parser's is-today cleanup zeroes (but does
-                # not shrink) the future ones.
-                interval = settings.interval if settings else 15
-                slot_range = log.range
-                # Slots started so far today (slot k covers minutes
-                # range*k..range*(k+1)-1). minutes_so_far() is "minutes + 1",
-                # so subtract it back before dividing: otherwise the clamp can
-                # admit a not-yet-started slot, inflating the zero-evidence
-                # gap by a spurious slot.
-                slots_now = (
-                    date_utils.minutes_so_far(date_utils.now()) - 1
-                ) // slot_range + 1
-                filled = min(max(log.index, 0), len(all_slots), slots_now)
-                hr_zero_reading = _latest_sample_is_zero(
-                    all_slots, entries, filled, interval, slot_range
-                )
-                if entries:
-                    heart_rate, heart_rate_timestamp = max(entries, key=lambda x: x[1])
+                (
+                    heart_rate,
+                    heart_rate_timestamp,
+                    hr_entries,
+                    hr_zero_reading,
+                ) = _hr_log_fragment(log, settings)
 
             if not self._pipeline_poll:
                 if reconcile_config:
@@ -3762,23 +3773,19 @@ class ColmiRingApiClient:
             timings["group2_hrlog+prefs"],
         )
 
-        # A fast poll (doorbell-triggered) stops here: the quick queries and
-        # the heart-rate log are the only things a fresh-sample announcement
-        # needs. The slow history groups run on the next scheduled poll.
-        #
-        # The same early exit serves a second trigger: a human-initiated
-        # transaction (button press, settings write, on-demand reading) is
-        # waiting for the transaction lock (_user_waiting). The slow history
-        # groups below are the bulk of the poll and would otherwise keep the
-        # link busy while the user waits; skipping them lets the user
-        # transaction land after at most the group already in flight. This is
-        # the behaviour the _user_waiting comment in SharedLink always promised
-        # but the poll never implemented. The skipped groups refresh on the
-        # next scheduled poll - they are 30-min-slot history reads, so one
-        # missed cycle costs no meaningful freshness, and the coordinator
-        # merges partial results into last-known data.
-        if fast or self._link.user_waiting:
-            return _yield_to_user("doorbell" if fast else "user transaction waiting")
+        # A human-initiated transaction (button press, settings write,
+        # on-demand reading) waiting for the transaction lock (_user_waiting)
+        # stops the poll here. The slow history groups below are the bulk of
+        # the poll and would otherwise keep the link busy while the user
+        # waits; skipping them lets the user transaction land after at most
+        # the group already in flight. This is the behaviour the _user_waiting
+        # comment in SharedLink always promised but the poll never
+        # implemented. The skipped groups refresh on the next scheduled poll -
+        # they are 30-min-slot history reads, so one missed cycle costs no
+        # meaningful freshness, and the coordinator merges partial results
+        # into last-known data.
+        if self._link.user_waiting:
+            return _yield_to_user("user transaction waiting")
 
         # Yield to the event loop so a waiting user transaction can acquire
         # the lock before we re-acquire it for group 3a.
@@ -4383,6 +4390,63 @@ class ColmiRingApiClient:
             echoed = await conn.get_hr_log_settings()
         self._settings_cache = echoed
         return echoed
+
+    async def async_read_doorbell_metric(self, metric: str) -> dict[str, Any]:
+        """
+        Read exactly the one metric a 0x73 doorbell announced; return patch keys.
+
+        The doorbell frame carries no values (see :mod:`colmi_codec.
+        notifications`), so the announced sample must be fetched - but only
+        that metric: the heart-rate doorbell reads the 0x15 day log, the
+        SpO2 doorbell the 0x2A day log. None of the scheduled poll's other
+        groups run; the next scheduled poll catches up on everything else.
+
+        Returns an empty dict when the ring cannot have what it announced
+        (cached capability or preference says the metric is not recorded) or
+        when the read came back empty; otherwise the read's own keys, ready
+        to merge over the coordinator's cached data. Busy errors propagate -
+        the caller skips the opportunistic read when the link is claimed.
+        """
+        if metric == MEASURE_SPO2:
+            caps = self._capability_cache or {}
+            patch: dict[str, Any] = {}
+            if (
+                caps.get("mSupportBloodOxygen") is not False
+                and self._spo2_pref_cache is not False
+            ):
+                async with self._link.acquire("doorbell", USER_LOCK_WAIT_S) as conn:
+                    # Force the per-hour cache open: the doorbell means a fresh
+                    # pair was just recorded, which is exactly what the cache
+                    # would otherwise refuse to re-read until the next hour.
+                    self._spo2_slot = None
+                    value, timestamp = await self._async_spo2_reading(
+                        conn, enabled=True
+                    )
+                if value is not None:
+                    patch = {"spo2": value, "spo2_timestamp": timestamp}
+            return patch
+        try:
+            async with self._link.acquire("doorbell", USER_LOCK_WAIT_S) as conn:
+                log = await conn.get_heart_rate_log()
+        except ColmiRingApiClientBusyError:
+            raise
+        except ColmiRingApiClientError:
+            LOGGER.debug(
+                "Colmi ring %s did not answer the heart-rate doorbell read",
+                self._ring_address,
+            )
+            return {}
+        if not isinstance(log, hr.HeartRateLog):
+            return {}
+        heart_rate, heart_rate_timestamp, hr_entries, hr_zero = _hr_log_fragment(
+            log, self._settings_cache
+        )
+        return {
+            "heart_rate": heart_rate,
+            "heart_rate_timestamp": heart_rate_timestamp,
+            "hr_entries": hr_entries,
+            "hr_zero_reading": hr_zero,
+        }
 
     async def async_set_hrv_monitoring(self, enabled: bool) -> bool:
         """

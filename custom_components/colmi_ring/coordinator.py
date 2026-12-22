@@ -181,13 +181,9 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         self._sightings: deque[_Sighting] = deque()
         self._seen_listeners: list[Callable[[datetime], None]] = []
         # Monotonic time of the last doorbell-triggered poll request, so a
-        # burst of new-data announcements causes at most one extra poll (see
+        # burst of new-data announcements causes at most one extra read (see
         # async_note_new_data).
         self._notice_poll_at: float | None = None
-        # Set by a doorbell announcement so the next poll skips the slow
-        # history groups (a fresh-sample notice only needs the live log);
-        # consumed and cleared by _async_try_poll.
-        self._pending_fast_poll = False
         # Set when a scheduled poll was skipped because the ring is absent
         # (link closed and no advertisement within PROXIMITY_MAX_AGE_S, see
         # _ring_absent). The next advertisement clears it and schedules the
@@ -530,33 +526,29 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             info.frame.hex(" "),
         )
 
-    # Floor between doorbell-triggered polls: the ring announces a new
+    # Floor between doorbell-triggered reads: the ring announces a new
     # heart-rate and SpO2 sample back to back, and each announcement is
-    # worth at most one poll - the poll reads every log, so it always
-    # catches up with whatever the ring has logged.
+    # worth at most one read - the read fetches the metric's whole day log,
+    # so it always catches up with whatever the ring has logged.
     _NOTICE_POLL_COOLDOWN_S = 60.0
 
     @callback
     def async_note_new_data(self, metric: str) -> None:
         """
-        Poll once because the ring doorbell-announced a new sample (0x73).
+        Targeted-read the metric a 0x73 doorbell announced (no coordinator poll).
 
         The 0x73 sub-commands for heart rate and SpO2 carry no values, only
-        "I just logged something" - the data has to be read with the usual
-        poll commands, so request a coordinator refresh here. This is
-        opportunistic, not required: the regular schedule would fetch the
-        same sample on its next tick; the doorbell just shortens the wait.
-
-        The clock reset the user asked for comes for free. Verified against
-        the pinned HA (requirements.txt) DataUpdateCoordinator: every
-        refresh - scheduled or requested - ends by rescheduling the next
-        tick a full ``update_interval`` after it *completes*, so the
-        doorbell poll pushes the regular schedule out by a whole interval
-        instead of stacking a second poll on top of it.
+        "I just logged something" (verified against the codec's observations),
+        so the sample has to be fetched. But it is fetched narrowly: the
+        client reads that metric's log alone, on one link transaction. This
+        is opportunistic, not required: the regular schedule would fetch the
+        same sample on its next tick; the doorbell just shortens the wait,
+        without the scheduled poll's other groups and without disturbing the
+        poll schedule (a requested targeted read never reschedules anything).
 
         Skipped while an on-demand measurement or the RAW motion stream owns
         the ring: the measurement's own result already updates the sensors,
-        and a poll would only bounce off the busy link. The cooldown coalesces
+        and a read would only bounce off the busy link. The cooldown coalesces
         the announce bursts the periodic monitoring produces.
         """
         if self.ring_busy is not None:
@@ -570,19 +562,48 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         ):
             return
         self._notice_poll_at = now
-        # Mark this refresh as a fast (doorbell) poll so _async_try_poll
-        # skips the slow history groups: a fresh-sample announcement only
-        # needs the live log read, not the day histories. Consumed (and
-        # cleared) by the next poll cycle.
-        self._pending_fast_poll = True
         # Called from bleak's notification callback, i.e. synchronously: hand
-        # the refresh to the loop rather than merely creating the coroutine.
-        # HA's debouncer inside async_request_refresh batches concurrent
-        # requests anyway; the cooldown above is the coarse backstop.
+        # the read to the loop rather than merely creating the coroutine.
         self.hass.async_create_task(
-            self.async_request_refresh(),
-            f"colmi_ring_{metric.replace(' ', '_')}_notice_poll",
+            self._async_read_doorbell(metric),
+            f"colmi_ring_{metric.replace(' ', '_')}_notice_read",
         )
+
+    async def _async_read_doorbell(self, metric: str) -> None:
+        """Run the targeted doorbell read and fold its patch into the data.
+
+        The patch touches only the announced metric's keys; the cached data
+        keeps everything else. Failures are debug-only: this read is an
+        opportunist - the next scheduled poll re-reads the metric anyway.
+        """
+        client = self.config_entry.runtime_data.client
+        try:
+            # Both client families expose this; the Colmi one performs the
+            # targeted single-metric read, the Yucheng one no-ops (nothing
+            # wires it for that family anyway).
+            patch = await client.async_read_doorbell_metric(metric)
+        except ColmiRingApiClientBusyError:
+            LOGGER.debug(
+                "Colmi ring doorbell read of %s skipped: the link is busy",
+                metric,
+            )
+            return
+        except Exception:  # noqa: BLE001
+            LOGGER.debug("Colmi ring doorbell read of %s failed", metric, exc_info=True)
+            return
+        if not patch or self.data is None:
+            return
+        data = {**self.data, **patch}
+        if "heart_rate" in patch and self._heart_rate_is_stale(data):
+            # Same off-finger gate the scheduled poll applies: a fresh-zero
+            # day log means the ring is not on skin, so report unknown rather
+            # than a sample from before it came off.
+            data["heart_rate"] = None
+            data["heart_rate_timestamp"] = None
+            self.hr_live = None
+        self._apply_spo2_reading(data)
+        self._apply_live_heart_rate(data)
+        self.async_set_updated_data(data)
 
     def add_busy_listener(
         self, listener: Callable[[str | None], None]
@@ -744,11 +765,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         for a whole poll interval, so anything recoverable in a few seconds
         is worth retrying now instead of at the next scheduled refresh.
         """
-        # A doorbell announcement marked the next poll as fast (skip the slow
-        # history groups); consume the flag so only that one poll is fast and
-        # the following scheduled poll runs the full set.
-        fast = self._pending_fast_poll
-        self._pending_fast_poll = False
         for attempt in range(self._POLL_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(
@@ -759,7 +775,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             try:
                 return await self.config_entry.runtime_data.client.async_get_data(
                     include_previous_day=include_previous_day,
-                    fast=fast,
                 )
             except ColmiRingApiClientBusyError:
                 return _POLL_BUSY
@@ -876,11 +891,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             hrv_enabled,
             include_previous_day,
         ) = await self._async_backfill_flags()
-        # Peek at the fast-poll flag before _async_try_poll consumes it, so
-        # the merge below can carry over the previous values for the history
-        # keys a fast poll skipped (a doorbell poll must not blank the
-        # stress/temperature/sleep sensors).
-        was_fast = self._pending_fast_poll
         data = await self._async_try_poll(include_previous_day=include_previous_day)
         if data is _POLL_BUSY:
             # The link was busy for longer than the poll's short wait: the
@@ -916,15 +926,15 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
             )
             return self.data
         self._failed_cycles = 0
-        # A partial poll - either a fast (doorbell) poll or a full poll that
-        # yielded to a waiting user transaction at one of its group boundaries
-        # - skipped the history groups and returned None for those keys. Carry
-        # the previous values forward so neither path blanks the stress/
-        # temperature/sleep/hrv/spo2 sensors until the next complete poll.
+        # A partial poll - one that yielded to a waiting user transaction at
+        # one of its group boundaries - skipped the history groups and
+        # returned None for those keys. Carry the previous values forward so
+        # the path does not blank the stress/temperature/sleep/hrv/spo2
+        # sensors until the next complete poll.
         # The client's poll_partial flag is what distinguishes a skipped read
         # from a ring that genuinely has no value (e.g. its monitoring switch
         # is off): a complete poll's None is real and must not be carried.
-        if (was_fast or data.get("poll_partial")) and self.data is not None:
+        if data.get("poll_partial") and self.data is not None:
             for key in (
                 "stress",
                 "stress_timestamp",

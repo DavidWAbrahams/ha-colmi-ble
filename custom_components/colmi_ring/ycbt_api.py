@@ -862,7 +862,7 @@ class YcbtRingApiClient:
     # ------------------------------------------------------- public API
 
     async def async_get_data(
-        self, include_previous_day: bool = False, fast: bool = False
+        self, include_previous_day: bool = False
     ) -> dict[str, Any]:
         """
         Return the ring's latest readings, dict-identical to the Colmi API.
@@ -872,11 +872,6 @@ class YcbtRingApiClient:
         ``sport_bins``) come from whatever the history streams newly deliver
         this poll (watermark-deduped), which naturally spans days when the
         ring was out of range.
-
-        ``fast`` is accepted for signature compatibility with the Colmi
-        client's grouped poll but has no effect here: this family polls in a
-        single lightweight exchange already, so there are no history groups
-        for it to skip.
         """
         await self._async_load_hwm()
 
@@ -1015,6 +1010,17 @@ class YcbtRingApiClient:
             "sport_bins": sport_bins,
             "prev_day": prev_day,
         }
+
+    async def async_read_doorbell_metric(self, metric: str) -> dict[str, Any]:
+        """
+        No-op for this family: Yucheng rings have no 0x73 doorbell channel.
+
+        Present so the coordinator's doorbell path can call it on whichever
+        client the entry uses; nothing ever wires that callback for Yucheng,
+        so in practice this never runs.
+        """
+        _ = metric
+        return {}
 
     async def async_get_battery(self) -> dict[str, Any]:
         """Return battery level (charging state is not reported by the ring)."""
