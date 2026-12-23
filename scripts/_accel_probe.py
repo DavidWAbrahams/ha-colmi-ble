@@ -351,7 +351,7 @@ def _phase_window(capture: Capture, label: str) -> tuple[float, float] | None:
             end = ordered[index + 1][0]
         else:
             packet_end = max((packet.t for packet in capture.packets), default=mark_t)
-            end = max(time.monotonic(), packet_end)
+            end = max(time.monotonic(), math.nextafter(packet_end, math.inf))
         return (mark_t, end)
     return None
 
