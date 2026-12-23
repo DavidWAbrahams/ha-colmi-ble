@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Check our motion codec against the known-good reference web app.
 

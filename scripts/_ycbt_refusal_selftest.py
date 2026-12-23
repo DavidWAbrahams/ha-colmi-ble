@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Regression selftest for issue #59: YCBT 0xFC must be a per-command refusal.
 

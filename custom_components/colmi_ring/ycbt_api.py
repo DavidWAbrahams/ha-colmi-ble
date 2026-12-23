@@ -126,7 +126,9 @@ def _now_local() -> datetime:
 
 def _ring_now_ms() -> int:
     """The ring's clock *now*, in the ring's own ms domain."""
-    return int(_now_local().replace(tzinfo=UTC).timestamp() * 1000)
+    local_now = datetime.now(dt_util.DEFAULT_TIME_ZONE)
+    wall = local_now.replace(tzinfo=None)
+    return int(wall.replace(tzinfo=UTC).timestamp() * 1000)
 
 
 def _ring_ms_to_dt(ring_ms: int) -> datetime:

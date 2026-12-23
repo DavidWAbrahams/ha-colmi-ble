@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Emit a clock-correct poll-replay ``frames:`` list for the 0xBA probe.
 
 The debug probe pauses polling and holds the link, so a poll-triggered packet

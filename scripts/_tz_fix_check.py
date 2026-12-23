@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Dev-only: verify the ring-clock-domain fix for YCBT history timestamps.
 

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Short BLE scan to check whether the R10 (30:38:46:34:37:03) is advertising.
 

@@ -53,7 +53,7 @@
     "issues": {
         "legacy_bus_event_triggers": {
             "title": "Automations use removed Colmi Ring event types",
-            "description": "Colmi Ring release 0.8.0 removed event types used by these automations: {automations}. Migrate them to modern event entities. See the release notes linked below for examples."
+            "description": "Colmi Ring release 0.8.0 removed event types used by these automations: {automations}. Migrate them to modern event entities."
         },
         "proxy_without_area": {
             "title": "Bluetooth proxy has no Area assigned",

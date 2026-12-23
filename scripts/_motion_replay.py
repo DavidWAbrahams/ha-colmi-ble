@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline replay of an accelerometer capture through the gesture detector.
 

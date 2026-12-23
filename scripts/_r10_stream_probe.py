@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Ad hoc motion-stream probe for the R10 ring (30:38:46:34:37:03).
 

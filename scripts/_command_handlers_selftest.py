@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Self-test for the command-handler registry in api.py (no BLE, no Home Assistant).
 
