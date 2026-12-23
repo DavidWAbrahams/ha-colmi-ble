@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 _stress_selftest.py
 
