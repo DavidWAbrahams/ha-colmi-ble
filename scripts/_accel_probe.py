@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Phase 0 discovery probe for the Colmi ring accelerometer RAW stream.
 
