@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Print the R08 touch frames the dev probe sends, with their checksums.
 
 Run: python scripts/_r08_frame_check.py
