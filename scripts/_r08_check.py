@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Offline selftest for the R08 touch codec: frames, and the Phase 0 capture.
 
 Run: python scripts/_r08_check.py
