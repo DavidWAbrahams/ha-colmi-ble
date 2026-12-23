@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 _hrv_history_selftest.py
 
