@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Self-test for the R09-family timed raw stream (0x69 type 13).
 
