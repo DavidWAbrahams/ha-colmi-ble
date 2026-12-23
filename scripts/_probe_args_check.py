@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Dev-only: check the debug probe's argument parsing without Home Assistant.
 
