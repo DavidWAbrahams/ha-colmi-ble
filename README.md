@@ -48,12 +48,6 @@ Install HACS. Add this repo to your Custom Repositories. Install "Colmi Ring" fr
 
 If for some reason autodiscovery doesn't work, try going to Settings -> Devices and Services -> Add Integration -> Colmi Ring
 
-# Filling in the gaps (backfill)
-
-The ring only reports data while it is within Bluetooth range of Home Assistant. When you leave the house, the BLE connection drops and Home Assistant stops receiving data.
-
-The ring doesn't stop measuring, though. It keeps logging heart rate and activity to internal memory. When you come home and the ring reconnects, this integration reads that stored log.
-
 # Gestures
 
 | Switch           | What it does                                                                                                                                                                                   | What it costs                                                                                                                                                                                               |
