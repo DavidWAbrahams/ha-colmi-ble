@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 _temperature_selftest.py
 
