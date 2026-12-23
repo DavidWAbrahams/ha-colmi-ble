@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline sanity checks for StreamGestureDetector (temporary, dev-only).
 
