@@ -126,7 +126,9 @@ def _now_local() -> datetime:
 
 def _ring_now_ms() -> int:
     """The ring's clock *now*, in the ring's own ms domain."""
-    return int(_now_local().replace(tzinfo=UTC).timestamp() * 1000)
+    local_now = datetime.now(dt_util.DEFAULT_TIME_ZONE)
+    wall = local_now.replace(tzinfo=None)
+    return int(wall.replace(tzinfo=UTC).timestamp() * 1000)
 
 
 def _ring_ms_to_dt(ring_ms: int) -> datetime:
@@ -723,7 +725,7 @@ class YcbtRingApiClient:
         # Last known HRV (ms): same persist-across-polls reason as
         # _skin_reading; rides in the same all-metrics records.
         self._hrv_reading: dict[str, Any] | None = None
-        self._store: Store[dict[str, int]] = Store(
+        self._store = Store(
             hass,
             _HWM_STORE_VERSION,
             f"colmi_ring_ycbt_hwm2_{ring_address.lower()}",
