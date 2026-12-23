@@ -348,7 +348,11 @@ def _phase_window(capture: Capture, label: str) -> tuple[float, float] | None:
     for index, (mark_t, name) in enumerate(ordered):
         if name != label:
             continue
-        end = ordered[index + 1][0] if index + 1 < len(ordered) else time.monotonic()
+        if index + 1 < len(ordered):
+            end = ordered[index + 1][0]
+        else:
+            packet_end = max((packet.t for packet in capture.packets), default=mark_t)
+            end = max(time.monotonic(), packet_end)
         return (mark_t, end)
     return None
 
