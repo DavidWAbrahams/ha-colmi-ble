@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Dev-only: import-check ycbt_api without a full Home Assistant install.
 
