@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Verify every ``homeassistant``/``bleak_retry_connector`` symbol our integration
 touches actually exists in the installed distribution.
