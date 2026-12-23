@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 _hr_grid_selftest.py
 
