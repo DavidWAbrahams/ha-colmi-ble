@@ -131,6 +131,27 @@ def parse_touch_config_reply(packet: bytearray) -> bool:
     )
 
 
+def touch_enable_echo_matches(
+    packet: bytearray, app_type: int, sleep_minutes: int
+) -> bool:
+    """
+    True if *packet* echoes our own enable frame, values and all.
+
+    :func:`parse_touch_config_reply` accepts any touch-control frame, which for
+    the enable's confirmation wait is too loose: a late echo of the *previous*
+    disable (or wake) on the same connection passes it, and the caller would
+    report "armed" on an enable the ring never took. This checks the echo is a
+    config frame carrying exactly the ``appType``/``sleep`` bytes we sent.
+    """
+    if len(packet) < 5 or not parse_touch_config_reply(packet):
+        return False
+    return (
+        packet[2] == SUB_TOUCH_CONFIG
+        and packet[3] == (app_type & 0xFF)
+        and packet[4] == (sleep_minutes & 0xFF)
+    )
+
+
 # What :func:`parse_touch_notice` returns for each recognised frame the ring
 # pushes by itself, as the strings callers log and branch on.
 TOUCH_NOTICE_OFF = "off"

@@ -234,6 +234,15 @@ CAPABILITY_REPLY_TIMEOUT_S = 2.0
 # "this firmware accepted the enable and no gesture has been made" from "this
 # firmware ignored the enable and nothing will ever arrive".
 TOUCH_ECHO_TIMEOUT_S = 5.0
+# How long the HID touch handshake waits after the boot-protocol write before
+# reading the characteristic back, and how often it retries the write when the
+# read says the ring is still in Boot protocol. All three handshake writes are
+# write-without-response: a ring whose HID subsystem is not ready yet accepts
+# them into the controller's buffer and drops them silently, leaving the CCCD
+# write that follows to arm a declaration that never delivers reports. The
+# read-back is the cheap proof that the mode actually landed.
+HID_SETTLE_S = 0.3
+HID_BOOT_RETRY_MAX = 2
 # Command bytes whose inbound frames are explained traffic rather than an
 # unknown protocol, so ``_handle_tx`` names them at debug level rather than
 # WARNING. Two kinds qualify:
@@ -1316,6 +1325,14 @@ class _RingConnection:
                 )
             return
         cmd = packet[0]
+        # The host-introduction echo confirms the ring is ready to accept
+        # commands; wake the connect handshake gate. This runs before the
+        # log-once branch below, so an intro echo that arrives while a
+        # listener happens to be registered (or a second echo after the
+        # first was logged) still satisfies the connect wait instead of
+        # falling through to the "already logged" path.
+        if cmd == CMD_HOST_INTRO:
+            self._intro_echo.set()
         # Record the frame for timeout diagnostics: a poll command that times
         # out can then say whether the ring was silent or answering on other
         # command bytes meanwhile.
@@ -1369,10 +1386,6 @@ class _RingConnection:
                         self.purpose,
                         packet.hex(" "),
                     )
-                    # The host-introduction echo confirms the ring is ready
-                    # to accept commands; wake the handshake gate.
-                    if cmd == CMD_HOST_INTRO:
-                        self._intro_echo.set()
                 else:
                     LOGGER.warning(
                         "Unexpected packet type %s (0x%02X) from ring during %s: %s",
@@ -1982,7 +1995,7 @@ class _RingConnection:
             for char in service.characteristics
             if _is_sig_uuid(char.uuid, "2A4D") and "notify" in set(char.properties)
         ]
-        fallback: BleakGATTCharacteristic | None = None
+        refused: list[BleakGATTCharacteristic] = []
         for char in candidates:
             reference = await self._read_report_reference(char)
             LOGGER.debug(
@@ -1995,9 +2008,9 @@ class _RingConnection:
             if reference is None:
                 # No descriptor at all and a refused read look the same from
                 # here; only a declaration that has descriptors can be the
-                # auth-gated touch one, so only those become the fallback.
-                if char.descriptors and fallback is None:
-                    fallback = char
+                # auth-gated touch one, so only those are kept as candidates.
+                if char.descriptors:
+                    refused.append(char)
                 continue
             if (
                 len(reference) >= 2
@@ -2005,8 +2018,16 @@ class _RingConnection:
                 and reference[1] == r08.HID_REPORT_TYPE_INPUT
             ):
                 return char
-        if fallback is not None:
-            LOGGER.debug(
+        # No declaration read as touch, so the auth-gated one refused today.
+        # Exactly one refusal is the measured R08 signature (three declarations
+        # answer, the touch one answers error 5); more than one means a second
+        # declaration's read failed too, and *which* of them is touch becomes a
+        # coin flip -- the first is just as likely the silent Mouse declaration,
+        # which arms the CCCD on a report that never arrives. Only the
+        # unambiguous case subscribes; the rest fails loudly.
+        if len(refused) == 1:
+            fallback = refused[0]
+            LOGGER.info(
                 "Colmi ring %s touch report chosen by fallback: handle %d"
                 " (Report Reference unreadable, no declaration read %02X %02X)",
                 self._address,
@@ -2015,6 +2036,14 @@ class _RingConnection:
                 r08.HID_REPORT_TYPE_INPUT,
             )
             return fallback
+        if len(refused) > 1:
+            msg = (
+                f"Ring {self._address} refused the Report Reference read on"
+                f" {len(refused)} notify-capable {HID_REPORT_CHAR_UUID}"
+                " declarations, so the touch one cannot be identified without"
+                " guessing at a silent report characteristic"
+            )
+            raise ColmiRingApiClientCommunicationError(msg)
         msg = (
             f"Ring {self._address} exposes no notify-capable"
             f" {HID_REPORT_CHAR_UUID} Report characteristic"
@@ -2056,7 +2085,6 @@ class _RingConnection:
         sequence = (
             (control_point, bytearray([0x01])),  # Suspend
             (control_point, bytearray([0x00])),  # Resume / normal mode
-            (boot_protocol, bytearray([0x01])),  # Report protocol, not Boot
         )
         for char, payload in sequence:
             props = set(char.properties)
@@ -2066,15 +2094,75 @@ class _RingConnection:
                     f"#{char.handle} is not writable ({char.properties})"
                 )
                 raise ColmiRingApiClientCommunicationError(msg)
+            await self._hid_write(control_point, payload)
+        # The boot-protocol write is write-without-response, and a ring whose
+        # HID subsystem has not finished coming up accepts it into the
+        # controller's buffer and drops it silently - the CCCD write that
+        # follows then arms a declaration that never delivers reports, and the
+        # session runs armed-but-silent with the switch happily on. Read the
+        # characteristic back (unlike the touch report's 2908, this read is
+        # unauthenticated on a measured R08) and retry the write while it
+        # still says Boot.
+        await self._hid_write(boot_protocol, bytearray([0x01]))
+        for attempt in range(HID_BOOT_RETRY_MAX + 1):
+            await asyncio.sleep(HID_SETTLE_S)
             try:
-                await self._client.write_gatt_char(
-                    char, payload, response=_write_needs_response(char)
-                )
+                value = await self._client.read_gatt_char(boot_protocol)
             except (TimeoutError, BleakError, OSError) as err:
-                raise ColmiRingApiClientCommunicationError(
-                    f"Ring {self._address} refused the HID touch handshake"
-                    f" ({char.uuid}#{char.handle} <- {payload.hex(' ')}): {err}"
-                ) from err
+                # Cannot verify on this ring/firmware; keep the old behaviour
+                # rather than failing a handshake that may well have landed.
+                LOGGER.debug(
+                    "Colmi ring %s boot-protocol read-back failed (%s);"
+                    " trusting the write",
+                    self._address,
+                    err,
+                )
+                return
+            if value and value[0] == 0x01:
+                return
+            if attempt >= HID_BOOT_RETRY_MAX:
+                break
+            LOGGER.info(
+                "Colmi ring %s boot protocol still %s after handshake write;"
+                " retrying (%d/%d)",
+                self._address,
+                value.hex(" ") if value else "(empty)",
+                attempt + 1,
+                HID_BOOT_RETRY_MAX,
+            )
+            await self._hid_write(boot_protocol, bytearray([0x01]))
+        # The retries exhausted and the ring insists on Boot protocol. This
+        # is exactly the armed-but-silent case the read-back exists to catch,
+        # so fail the session open (a retryable communication error) instead
+        # of subscribing to reports that cannot arrive.
+        msg = (
+            f"Ring {self._address} stayed in Boot protocol after"
+            f" {HID_BOOT_RETRY_MAX + 1} boot-mode write(s); touch reports"
+            " would be silently dropped"
+        )
+        raise ColmiRingApiClientCommunicationError(msg)
+
+    async def _hid_write(
+        self, char: BleakGATTCharacteristic, payload: bytearray
+    ) -> None:
+        """One write to an HID characteristic, mapped to the client error."""
+        assert self._client is not None
+        props = set(char.properties)
+        if "write" not in props and "write-without-response" not in props:
+            msg = (
+                f"Ring {self._address} HID characteristic {char.uuid}"
+                f"#{char.handle} is not writable ({char.properties})"
+            )
+            raise ColmiRingApiClientCommunicationError(msg)
+        try:
+            await self._client.write_gatt_char(
+                char, payload, response=_write_needs_response(char)
+            )
+        except (TimeoutError, BleakError, OSError) as err:
+            raise ColmiRingApiClientCommunicationError(
+                f"Ring {self._address} refused the HID touch handshake"
+                f" ({char.uuid}#{char.handle} <- {payload.hex(' ')}): {err}"
+            ) from err
 
     async def start_touch_notify(self, char: BleakGATTCharacteristic) -> None:
         """
@@ -2168,7 +2256,10 @@ class _RingConnection:
         echo = asyncio.Event()
 
         def on_reply(reply: bytearray) -> None:
-            if r08.parse_touch_config_reply(reply):
+            # Match the echo's payload, not just its command bytes: a late
+            # echo of the previous disable/wake on this connection would
+            # otherwise be read as "armed" for an enable never taken.
+            if r08.touch_enable_echo_matches(reply, app_type, sleep_minutes):
                 echo.set()
 
         self.add_listener(r08.CMD_TOUCH_CONTROL, on_reply)
