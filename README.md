@@ -92,19 +92,22 @@ its Number of presses option. The swipe entities fire `swipe_up` / `swipe_down`.
 ## Raw accelerometer data
 
 While the `Motion Stream` switch is on, the ring's accelerometer readings are also published as
-four sensors, all in units of `g` and in the ring's own axis frame:
+five sensors:
 
-| Sensor                         | Value                          |
-| ------------------------------ | ------------------------------ |
-| `sensor.<ring>_acceleration_x` | X axis, as the ring reports it |
-| `sensor.<ring>_acceleration_y` | Y axis, as the ring reports it |
-| `sensor.<ring>_acceleration_z` | Z axis, as the ring reports it |
-| `sensor.<ring>_acceleration`   | `sqrt(x^2 + y^2 + z^2)`        |
+| Sensor                         | Value                             | units   | relative to |
+| ------------------------------ | --------------------------------- | ------- | ----------- |
+| `sensor.<ring>_acceleration_x` | X axis, in units of `g`           | `g`     | the ring    |
+| `sensor.<ring>_acceleration_y` | Y axis, in units of `g`           | `g`     | the ring    |
+| `sensor.<ring>_acceleration_z` | Z axis, in units of `g`           | `g`     | the ring    |
+| `sensor.<ring>_acceleration`   | `sqrt(x^2 + y^2 + z^2)` in `g`    | `g`     | the ring    |
+| `sensor.<ring>_vertical_angle` | 0° (horizontal) to 90° (vertical) | degrees | the floor   |
 
 On my R02 ring, the axis are like this:
 z: the axis through the finger hole
 Y: in the plane of the ring, roughly through the charging port
 x: in the plane of the ring, roughly through the red LED
+
+`vertical_angle` never quite reaches either limit: sensor noise bounds most readings between 2° and 88°. If you want the sensors to actually use the full 0-90° scale, there are two configuration options to manually adjust the endpoints.
 
 In the stock firmware, these messages are sent once per second. You can easily flash a modified firmware
 from your browser that increases an R02 to 4 messages per second. See [R02_3.00.06_FasterRawValuesMOD.bin](https://github.com/atc1441/ATC_RF03_Ring/blob/main/R02_3.00.06_FasterRawValuesMOD.bin) which can be flashed using [ATC RF03 Ring OTA Flasher](https://atc1441.github.io/ATC_RF03_Writer.html). Then you may adjust this integration's "motion_sensor_update_s" setting to a lower value, like 0.25s, understanding that it will create a lot of data in your Home Assistant database.
@@ -118,16 +121,6 @@ recorder:
       - sensor.*_acceleration_?
       - sensor.*_vertical_angle
 ```
-
-## Vertical angle
-
-`sensor.<ring>_vertical_angle` is a derived motion sensor: how far the finger is deflected from the horizontal plane. It reads between 0° and 90°:
-
-- **0** when the ring is held horizontally (the finger is parallel to the floor),
-- **90** when the ring is held vertically (the finger is perpendicular to the floor). Up or down both read positive 90°; we don't know which orientation you put the ring on you finger.
-
-In practice the reading never quite reaches either limit: sensor noise bounds most readings between 2° and 88°. If you want the sensors to actually use the full 0-90° scale,
-there are two configuration options to manually adjust the endpoints.
 
 # Omitted sensors
 
