@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 One-shot R10 motion-stream variant test.
 
