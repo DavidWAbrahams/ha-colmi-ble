@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline sanity checks for the hand chop gesture (temporary, dev-only).
 
