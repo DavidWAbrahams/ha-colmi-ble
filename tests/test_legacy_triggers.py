@@ -114,7 +114,11 @@ def test_ignores_generic_tap_event_type() -> None:
     """A bare 'tap' could belong to any integration: never flagged."""
     hass = _FakeHass(
         _FakeAutomation(
-            {"automation.other": _FakeEntity([{"platform": "event", "event_type": "tap"}])}
+            {
+                "automation.other": _FakeEntity(
+                    [{"platform": "event", "event_type": "tap"}]
+                )
+            }
         )
     )
     assert legacy_triggers.find_legacy_triggers(hass) == []
@@ -170,9 +174,7 @@ def test_handles_dict_values_container() -> None:
 def test_unnamed_entities_are_skipped() -> None:
     """A bare iterable whose members have no usable entity_id yields nothing."""
     hass = _FakeHass(
-        _FakeAutomation(
-            [{"platform": "event", "event_type": "colmi_ring_touch"}]
-        )
+        _FakeAutomation([{"platform": "event", "event_type": "colmi_ring_touch"}])
     )
     assert legacy_triggers.find_legacy_triggers(hass) == []
 

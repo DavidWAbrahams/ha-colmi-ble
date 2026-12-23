@@ -56,9 +56,7 @@ def _guarded_import_lines(tree: ast.Module) -> set[int]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Try):
             continue
-        if not any(
-            _handler_catches_import_error(h) for h in node.handlers
-        ):
+        if not any(_handler_catches_import_error(h) for h in node.handlers):
             continue
         for stmt in ast.walk(node):
             if isinstance(stmt, (ast.Import, ast.ImportFrom)):
@@ -182,7 +180,9 @@ def main(argv: list[str]) -> int:
         except SyntaxError as exc:
             errors.append(f"{path}: syntax error: {exc}")
     if errors:
-        print(f"\n{len(errors)} broken HA import-surface reference(s):", file=sys.stderr)
+        print(
+            f"\n{len(errors)} broken HA import-surface reference(s):", file=sys.stderr
+        )
         for e in errors:
             print(f"  {e}", file=sys.stderr)
         return 1

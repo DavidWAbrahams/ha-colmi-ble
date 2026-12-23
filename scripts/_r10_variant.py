@@ -81,18 +81,24 @@ async def run(args: argparse.Namespace) -> int:
         # Timed terminator experiment: stream A1 04 04 for 10s, then send 69 0D with 2s timeout
         # to implicitly kill the motion stream, then 69 06 04 to stop the timed stream.
         start_packet = make_packet(0xA1, bytearray([0x04, 0x04]))
-        stop_packet = None  # We won't send a normal stop; we'll use the timed terminator instead.
+        stop_packet = (
+            None  # We won't send a normal stop; we'll use the timed terminator instead.
+        )
         variant = "Timed terminator experiment (A1 04 04 -> 69 0D 02 00 -> 69 06 04)"
     elif args.hr_terminator:
         # HR terminator experiment: start A1 04 04 motion, then start HR session (69 01 01)
         # to implicitly kill the motion stream, then stop HR (6A 01 00 00).
         start_packet = make_packet(0xA1, bytearray([0x04, 0x04]))
-        stop_packet = None  # We won't send a normal stop; we'll use the HR terminator instead.
+        stop_packet = (
+            None  # We won't send a normal stop; we'll use the HR terminator instead.
+        )
         variant = "HR terminator experiment (A1 04 04 -> 69 01 01 -> 6A 01 00 00)"
     elif args.realtime_13:
         # ring0 protocol.md verified R09 approach: 69 0D <duration u16 LE>, stop 69 06 04.
         duration = 120  # 120 seconds as verified on R09
-        start_packet = make_packet(0x69, bytearray([0x0D, duration & 0xFF, (duration >> 8) & 0xFF]))
+        start_packet = make_packet(
+            0x69, bytearray([0x0D, duration & 0xFF, (duration >> 8) & 0xFF])
+        )
         stop_packet = make_packet(0x69, bytearray([0x06, 0x04]))
         variant = f"69 0D timed raw stream ({duration}s, ring0 protocol.md)"
     elif args.poll:
@@ -100,7 +106,7 @@ async def run(args: argparse.Namespace) -> int:
         poll_packet = make_packet(0xA1, bytearray([0x03]))
         variant = "poll-based A1 03 (colmi-ring-lab style)"
         start_packet = None  # no start command
-        stop_packet = None   # no stop command
+        stop_packet = None  # no stop command
     elif args.raw_a1:
         # A1 01 RAW mode (what the integration uses for R10).
         start_packet = make_packet(0xA1, bytearray([0x01]))
@@ -138,7 +144,9 @@ async def run(args: argparse.Namespace) -> int:
     def on_notify(char, data: bytearray) -> None:
         t = time.monotonic() - t0
         packets.append((t, char.uuid.lower(), bytes(data)))
-        print(f"  << [{char.uuid}] {describe(bytes(data))} {bytes(data).hex(' ')}  (t+{t:.1f}s)")
+        print(
+            f"  << [{char.uuid}] {describe(bytes(data))} {bytes(data).hex(' ')}  (t+{t:.1f}s)"
+        )
 
     try:
         await connect_with_retry(client)
@@ -168,20 +176,34 @@ async def run(args: argparse.Namespace) -> int:
                     print(f"  subscribe failed for {char.uuid}: {exc}")
 
     # Host intro.
-    await send(client, rx_char, make_packet(CMD_HOST_INTRO, bytes([0x01, 0x00]) + b"HA"), "intro")
+    await send(
+        client,
+        rx_char,
+        make_packet(CMD_HOST_INTRO, bytes([0x01, 0x00]) + b"HA"),
+        "intro",
+    )
     await asyncio.sleep(2.0)
 
     # Optionally disable periodic monitors before starting the stream.
     if args.disable_monitors:
         print("\n--- Disabling periodic monitors (HR/HRV/temp/SpO2) ---")
         # HRV pref: 0x38, write 0x00 to disable
-        await send(client, rx_char, make_packet(0x38, bytearray([0x02, 0x00])), "disable HRV")
+        await send(
+            client, rx_char, make_packet(0x38, bytearray([0x02, 0x00])), "disable HRV"
+        )
         await asyncio.sleep(0.5)
         # Temp pref: 0x3A, subtype 0x03, write 0x00 to disable
-        await send(client, rx_char, make_packet(0x3A, bytearray([0x03, 0x02, 0x00])), "disable temp")
+        await send(
+            client,
+            rx_char,
+            make_packet(0x3A, bytearray([0x03, 0x02, 0x00])),
+            "disable temp",
+        )
         await asyncio.sleep(0.5)
         # SpO2 pref: 0x2C, write 0x00 to disable
-        await send(client, rx_char, make_packet(0x2C, bytearray([0x02, 0x00])), "disable SpO2")
+        await send(
+            client, rx_char, make_packet(0x2C, bytearray([0x02, 0x00])), "disable SpO2"
+        )
         await asyncio.sleep(0.5)
         # HR log settings: 0x16, set logging off (this is more complex, skip for now)
         print("  .. monitors disabled (HR log settings not modified)")
@@ -189,13 +211,17 @@ async def run(args: argparse.Namespace) -> int:
     if args.timed_terminator:
         # Timed terminator experiment: stream A1 04 04 for 10s, then send 69 0D with 2s timeout
         # to implicitly kill the motion stream, then 69 06 04 to stop the timed stream.
-        print(f"\n--- Timed terminator experiment: stream 10s, then 69 0D 02 00 -> 69 06 04 ---")
+        print(
+            "\n--- Timed terminator experiment: stream 10s, then 69 0D 02 00 -> 69 06 04 ---"
+        )
         await send(client, rx_char, start_packet, "motion start (A1 04 04)")
-        print(f"  .. streaming for 10s")
+        print("  .. streaming for 10s")
         await asyncio.sleep(10.0)
 
         # Send 69 0D with 2s timeout to implicitly kill the motion stream.
-        print("\n--- Sending timed raw stream (69 0D 02 00) to terminate motion stream ---")
+        print(
+            "\n--- Sending timed raw stream (69 0D 02 00) to terminate motion stream ---"
+        )
         timed_start = make_packet(0x69, bytearray([0x0D, 0x02, 0x00]))  # 2 seconds
         try:
             await send(client, rx_char, timed_start, "timed start (2s)")
@@ -238,7 +264,9 @@ async def run(args: argparse.Namespace) -> int:
         print("\n=== Summary ===")
         print(f"  Variant: {variant}")
         print(f"  Total packets received: {len(packets)}")
-        accel = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03]
+        accel = [
+            p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03
+        ]
         print(f"  A1 03 accelerometer packets: {len(accel)}")
         if accel:
             print("  *** MOTION STREAM DATA RECEIVED BEFORE TERMINATOR ***")
@@ -250,16 +278,20 @@ async def run(args: argparse.Namespace) -> int:
         except Exception:  # noqa: BLE001
             pass
         return 0
-    elif args.hr_terminator:
+    if args.hr_terminator:
         # HR terminator experiment: stream for 10s, then start HR session to kill motion,
         # then stop HR session, then check if ring is healthy.
-        print(f"\n--- HR terminator experiment: stream 10s, then 69 01 01 -> 6A 01 00 00 ---")
+        print(
+            "\n--- HR terminator experiment: stream 10s, then 69 01 01 -> 6A 01 00 00 ---"
+        )
         await send(client, rx_char, start_packet, "motion start (A1 04 04)")
-        print(f"  .. streaming for 10s")
+        print("  .. streaming for 10s")
         await asyncio.sleep(10.0)
 
         # Start HR real-time session to implicitly kill the motion stream.
-        print("\n--- Starting HR real-time session (69 01 01) to terminate motion stream ---")
+        print(
+            "\n--- Starting HR real-time session (69 01 01) to terminate motion stream ---"
+        )
         hr_start = make_packet(0x69, bytearray([0x01, 0x01]))
         try:
             await send(client, rx_char, hr_start, "HR start")
@@ -302,7 +334,9 @@ async def run(args: argparse.Namespace) -> int:
         print("\n=== Summary ===")
         print(f"  Variant: {variant}")
         print(f"  Total packets received: {len(packets)}")
-        accel = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03]
+        accel = [
+            p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03
+        ]
         print(f"  A1 03 accelerometer packets: {len(accel)}")
         if accel:
             print("  *** MOTION STREAM DATA RECEIVED BEFORE TERMINATOR ***")
@@ -314,7 +348,7 @@ async def run(args: argparse.Namespace) -> int:
         except Exception:  # noqa: BLE001
             pass
         return 0
-    elif args.poll:
+    if args.poll:
         # Poll-based mode: send A1 03 repeatedly at ~8 Hz, no start/stop.
         print(f"\n--- Polling A1 03 at ~8 Hz for {args.listen_s:.0f}s ({variant}) ---")
         poll_interval = 0.125  # 8 Hz
@@ -335,12 +369,14 @@ async def run(args: argparse.Namespace) -> int:
         print("\n>>> WAVE OR TAP THE RING NOW")
         print(">>> (continuing automatically in 10s)")
         await asyncio.sleep(10.0)
-        print(f"  .. listening 5 more seconds post-stimulus")
+        print("  .. listening 5 more seconds post-stimulus")
         await asyncio.sleep(5.0)
         # No stop command needed for poll mode.
     elif args.short_session > 0:
         # Short-session experiment: stream for N seconds, stop, disconnect, reconnect.
-        print(f"\n--- Short-session test: stream for {args.short_session:.0f}s, then stop+disconnect+reconnect ---")
+        print(
+            f"\n--- Short-session test: stream for {args.short_session:.0f}s, then stop+disconnect+reconnect ---"
+        )
         await send(client, rx_char, start_packet, "push start")
         print(f"  .. streaming for {args.short_session:.0f}s")
         await asyncio.sleep(args.short_session)
@@ -390,7 +426,9 @@ async def run(args: argparse.Namespace) -> int:
         return 0
     elif args.keepalive > 0:
         # Keepalive experiment: orviwan push mode + periodic A1 03 polls.
-        print(f"\n--- Starting push mode with keepalive every {args.keepalive:.1f}s for {args.duration}s ---")
+        print(
+            f"\n--- Starting push mode with keepalive every {args.keepalive:.1f}s for {args.duration}s ---"
+        )
         await send(client, rx_char, start_packet, "push start")
         keepalive_packet = make_packet(0xA1, bytearray([0x03]))
         session_deadline = asyncio.get_running_loop().time() + args.session_duration
@@ -432,7 +470,7 @@ async def run(args: argparse.Namespace) -> int:
         print("\n>>> WAVE OR TAP THE RING NOW")
         print(">>> (continuing automatically in 10s)")
         await asyncio.sleep(10.0)
-        print(f"  .. listening 5 more seconds post-stimulus")
+        print("  .. listening 5 more seconds post-stimulus")
         await asyncio.sleep(5.0)
 
         # Stop.
@@ -449,7 +487,9 @@ async def run(args: argparse.Namespace) -> int:
     print(f"  Total packets received: {len(packets)}")
     if args.poll or args.orviwan:
         # Both modes look for A1 03 accelerometer notifications.
-        accel = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03]
+        accel = [
+            p for p in packets if len(p[2]) > 1 and p[2][0] == 0xA1 and p[2][1] == 0x03
+        ]
         print(f"  A1 03 accelerometer packets: {len(accel)}")
         non_zero = [p for p in accel if any(b != 0 for b in p[2][2:8])]
         print(f"  A1 03 packets with non-zero axis data: {len(non_zero)}")
@@ -460,7 +500,9 @@ async def run(args: argparse.Namespace) -> int:
         else:
             print("  No accelerometer data with this variant.")
     else:
-        type13 = [p for p in packets if len(p[2]) > 1 and p[2][0] == 0x69 and p[2][1] == 0x0D]
+        type13 = [
+            p for p in packets if len(p[2]) > 1 and p[2][0] == 0x69 and p[2][1] == 0x0D
+        ]
         print(f"  Type-13 packets: {len(type13)}")
         non_zero = [p for p in type13 if any(b != 0 for b in p[2][2:])]
         print(f"  Type-13 packets with non-zero payload: {len(non_zero)}")
@@ -492,22 +534,79 @@ async def run(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", default=ADDRESS)
-    parser.add_argument("--duration", type=int, default=10, help="stream duration (default 10s)")
-    parser.add_argument("--listen-s", type=float, default=10.0, help="seconds to listen after start")
-    parser.add_argument("--be", action="store_true", help="big-endian duration (default is little-endian)")
-    parser.add_argument("--le", action="store_true", help="little-endian duration (explicit)")
-    parser.add_argument("--type", type=int, default=0x0D, help="stream type byte (default 0x0D)")
-    parser.add_argument("--extra", type=int, default=None, help="extra byte to append to payload")
-    parser.add_argument("--orviwan", action="store_true", help="use orviwan A1 04 04 start + A1 02 stop (push mode test)")
-    parser.add_argument("--poll", action="store_true", help="poll-based A1 03 mode (colmi-ring-lab style): send A1 03 repeatedly, no start/stop commands")
-    parser.add_argument("--raw-a1", action="store_true", help="A1 01 RAW mode (what the integration uses for R10): start A1 01, stop A1 02")
-    parser.add_argument("--keepalive", type=float, default=0.0, help="send A1 03 keepalive poll every N seconds (0 = disabled); use with --orviwan")
-    parser.add_argument("--session-duration", type=int, default=60, help="total session duration in seconds for keepalive test (default 60)")
-    parser.add_argument("--disable-monitors", action="store_true", help="disable HR/HRV/temp/SpO2 monitoring before starting stream (test hypothesis: periodic sensors conflict with accel stream)")
-    parser.add_argument("--short-session", type=float, default=0.0, help="stream for N seconds then stop+disconnect+reconnect to test wedge (0 = disabled)")
-    parser.add_argument("--realtime-13", action="store_true", help="use 69 0D <duration> timed raw stream (ring0 protocol.md verified on R09): start 69 0D 78 00 (120s), stop 69 06 04")
-    parser.add_argument("--hr-terminator", action="store_true", help="after motion streaming, start HR real-time session (69 01 01) to implicitly kill motion stream, then stop HR (6A 01 00 00)")
-    parser.add_argument("--timed-terminator", action="store_true", help="after motion streaming, send 69 0D with 2s timeout to implicitly kill motion stream, then 69 06 04 to stop the timed stream")
+    parser.add_argument(
+        "--duration", type=int, default=10, help="stream duration (default 10s)"
+    )
+    parser.add_argument(
+        "--listen-s", type=float, default=10.0, help="seconds to listen after start"
+    )
+    parser.add_argument(
+        "--be",
+        action="store_true",
+        help="big-endian duration (default is little-endian)",
+    )
+    parser.add_argument(
+        "--le", action="store_true", help="little-endian duration (explicit)"
+    )
+    parser.add_argument(
+        "--type", type=int, default=0x0D, help="stream type byte (default 0x0D)"
+    )
+    parser.add_argument(
+        "--extra", type=int, default=None, help="extra byte to append to payload"
+    )
+    parser.add_argument(
+        "--orviwan",
+        action="store_true",
+        help="use orviwan A1 04 04 start + A1 02 stop (push mode test)",
+    )
+    parser.add_argument(
+        "--poll",
+        action="store_true",
+        help="poll-based A1 03 mode (colmi-ring-lab style): send A1 03 repeatedly, no start/stop commands",
+    )
+    parser.add_argument(
+        "--raw-a1",
+        action="store_true",
+        help="A1 01 RAW mode (what the integration uses for R10): start A1 01, stop A1 02",
+    )
+    parser.add_argument(
+        "--keepalive",
+        type=float,
+        default=0.0,
+        help="send A1 03 keepalive poll every N seconds (0 = disabled); use with --orviwan",
+    )
+    parser.add_argument(
+        "--session-duration",
+        type=int,
+        default=60,
+        help="total session duration in seconds for keepalive test (default 60)",
+    )
+    parser.add_argument(
+        "--disable-monitors",
+        action="store_true",
+        help="disable HR/HRV/temp/SpO2 monitoring before starting stream (test hypothesis: periodic sensors conflict with accel stream)",
+    )
+    parser.add_argument(
+        "--short-session",
+        type=float,
+        default=0.0,
+        help="stream for N seconds then stop+disconnect+reconnect to test wedge (0 = disabled)",
+    )
+    parser.add_argument(
+        "--realtime-13",
+        action="store_true",
+        help="use 69 0D <duration> timed raw stream (ring0 protocol.md verified on R09): start 69 0D 78 00 (120s), stop 69 06 04",
+    )
+    parser.add_argument(
+        "--hr-terminator",
+        action="store_true",
+        help="after motion streaming, start HR real-time session (69 01 01) to implicitly kill motion stream, then stop HR (6A 01 00 00)",
+    )
+    parser.add_argument(
+        "--timed-terminator",
+        action="store_true",
+        help="after motion streaming, send 69 0D with 2s timeout to implicitly kill motion stream, then 69 06 04 to stop the timed stream",
+    )
     parser.add_argument("--capture", default="testdata/r10-variant.jsonl")
     args = parser.parse_args()
     if args.be:

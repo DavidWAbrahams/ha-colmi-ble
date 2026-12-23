@@ -17,7 +17,9 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "custom_components/colmi_ring"))
+sys.path.insert(
+    0, str(Path(__file__).resolve().parent.parent / "custom_components/colmi_ring")
+)
 
 from colmi_codec import (  # noqa: E402
     battery,

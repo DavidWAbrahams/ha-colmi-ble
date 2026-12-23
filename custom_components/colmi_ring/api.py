@@ -863,40 +863,7 @@ class _RingConnection:
                 )
             self.linked_at = time.monotonic()
 
-            # Some firmware ignores every command until the host introduces
-            # itself. The ring acknowledges the greeting with a zeroed 0x04
-            # frame. Instead of blindly sleeping, send the intro and wait up
-            # to 500ms for that echo; rings that do not echo (older firmware,
-            # or already settled) proceed immediately on timeout.
-            intro = packet.make_packet(
-                CMD_HOST_INTRO,
-                bytearray([*_HOST_INTRO_VERSION, *_HOST_INTRO_NAME]),
-            )
-            try:
-                await self._send(intro)
-                # Wait for the ring's echo of our intro frame (the readiness
-                # signal). Bounded wait: if the ring does not echo within
-                # INIT_SETTLE_S, assume it is ready anyway (older firmware,
-                # or the echo arrived while we were connecting).
-                try:
-                    await asyncio.wait_for(
-                        self._intro_echo.wait(), timeout=INIT_SETTLE_S
-                    )
-                    LOGGER.debug(
-                        "Colmi ring %s acknowledged host introduction",
-                        self._address,
-                    )
-                except TimeoutError:
-                    LOGGER.debug(
-                        "Colmi ring %s did not echo intro within %ss; proceeding",
-                        self._address,
-                        INIT_SETTLE_S,
-                    )
-            except ColmiRingApiClientError:
-                LOGGER.debug(
-                    "Colmi ring %s did not take the host-introduction write",
-                    self._address,
-                )
+            await self._host_introduction()
         except ColmiRingApiClientError:
             await self.close()
             raise
@@ -907,6 +874,39 @@ class _RingConnection:
             ) from err
 
         return self
+
+    async def _host_introduction(self) -> None:
+        """
+        Greet the ring and wait for its echo as the readiness signal.
+
+        Some firmware ignores every command until the host introduces itself.
+        The ring acknowledges the greeting with a zeroed 0x04 frame. Instead
+        of blindly sleeping, send the intro and wait up to INIT_SETTLE_S for
+        that echo; rings that do not echo (older firmware, or already settled)
+        proceed immediately on timeout.
+        """
+        intro = packet.make_packet(
+            CMD_HOST_INTRO,
+            bytearray([*_HOST_INTRO_VERSION, *_HOST_INTRO_NAME]),
+        )
+        try:
+            await self._send(intro)
+        except ColmiRingApiClientError:
+            LOGGER.debug(
+                "Colmi ring %s did not take the host-introduction write",
+                self._address,
+            )
+            return
+        # Bounded wait for the echo: assume readiness anyway on timeout.
+        try:
+            await asyncio.wait_for(self._intro_echo.wait(), timeout=INIT_SETTLE_S)
+            LOGGER.debug("Colmi ring %s acknowledged host introduction", self._address)
+        except TimeoutError:
+            LOGGER.debug(
+                "Colmi ring %s did not echo intro within %ss; proceeding",
+                self._address,
+                INIT_SETTLE_S,
+            )
 
     def begin_transaction(self) -> None:
         """
@@ -1359,45 +1359,51 @@ class _RingConnection:
         handler = self._handlers.get(cmd)
         if handler is None:
             # A frame a stream listener consumed is exactly what that session
-            # asked for, so it is not unexpected: at one bundle per second,
-            # logging it would bury everything else in the log. Anything else
-            # is named once per link. Hex as well as decimal, plus the whole
-            # payload: the command bytes this integration knows are a small
-            # table, so an unfamiliar one is easier to recognise (and look up)
-            # as 0x5E than as 94, and the body is the only evidence available
-            # when the ring invents a notification type we have no parser for.
-            # The purpose says *what* the link was being used for when it
-            # arrived - the deciding detail when a stream and a poll overlap.
-            if not listeners and cmd not in self._logged_unexpected:
-                self._logged_unexpected.add(cmd)
-                # WARNING on purpose: if the ring answers a query under a
-                # command byte we do not parse, this is the only trace of it.
-                # Benign commands are the exception: an echo-ACK of a frame
-                # *we* sent, or the ring's own connect-handshake chatter (see
-                # BENIGN_COMMANDS), is explained traffic, and naming it at
-                # WARNING just trains everyone to ignore warnings - it is
-                # logged at debug instead.
-                if cmd in BENIGN_COMMANDS:
-                    LOGGER.debug(
-                        "Ignoring benign packet type %s (0x%02X) from ring"
-                        " during %s: %s",
-                        cmd,
-                        cmd,
-                        self.purpose,
-                        packet.hex(" "),
-                    )
-                else:
-                    LOGGER.warning(
-                        "Unexpected packet type %s (0x%02X) from ring during %s: %s",
-                        cmd,
-                        cmd,
-                        self.purpose,
-                        packet.hex(" "),
-                    )
+            # asked for, so it is not unexpected; anything else is named once
+            # per link (see _log_unhandled_packet).
+            if not listeners:
+                self._log_unhandled_packet(cmd, packet)
             return
         result = handler(packet)
         if result is not None:
             self._queues[cmd].put_nowait(result)
+
+    def _log_unhandled_packet(self, cmd: int, packet: bytearray) -> None:
+        """
+        Name a 16-byte frame no handler claimed, once per command byte.
+
+        Hex as well as decimal, plus the whole payload: the command bytes this
+        integration knows are a small table, so an unfamiliar one is easier to
+        recognise (and look up) as 0x5E than as 94, and the body is the only
+        evidence available when the ring invents a notification type we have
+        no parser for. The purpose says *what* the link was being used for
+        when it arrived - the deciding detail when a stream and a poll overlap.
+        """
+        if cmd in self._logged_unexpected:
+            return
+        self._logged_unexpected.add(cmd)
+        # WARNING on purpose: if the ring answers a query under a command byte
+        # we do not parse, this is the only trace of it. Benign commands are
+        # the exception: an echo-ACK of a frame *we* sent, or the ring's own
+        # connect-handshake chatter (see BENIGN_COMMANDS), is explained
+        # traffic, and naming it at WARNING just trains everyone to ignore
+        # warnings - it is logged at debug instead.
+        if cmd in BENIGN_COMMANDS:
+            LOGGER.debug(
+                "Ignoring benign packet type %s (0x%02X) from ring during %s: %s",
+                cmd,
+                cmd,
+                self.purpose,
+                packet.hex(" "),
+            )
+        else:
+            LOGGER.warning(
+                "Unexpected packet type %s (0x%02X) from ring during %s: %s",
+                cmd,
+                cmd,
+                self.purpose,
+                packet.hex(" "),
+            )
 
     async def _send(self, packet: bytearray) -> None:
         assert self._client is not None and self._rx_char is not None
@@ -2682,35 +2688,9 @@ class SharedLink:
             self._user_waiting = True
         _wait_start = time.monotonic()
         try:
-            _connect_waited = time.monotonic() - _wait_start
-            if _connect_waited > 0.05:
-                self._lock_wait_total_s += _connect_waited
-                self._lock_waits += 1
-                self._lock_wait_max_s = max(self._lock_wait_max_s, _connect_waited)
-            deadline = time.monotonic() + wait_s
-            while True:
-                if conn.dead.is_set():
-                    # The link died (or an idle disconnect raced us) between
-                    # the connect above and this iteration: get a fresh one,
-                    # still within the same wait budget.
-                    conn = await self._ensure_connected(purpose)
-                if not self._exclusive and not self._tx_lock.locked():
-                    await self._tx_lock.acquire()
-                    self._tx_holder = purpose
-                    have_tx = True
-                    break
-                if time.monotonic() >= deadline:
-                    raise self._busy(
-                        purpose,
-                        "an exclusive session"
-                        if self._exclusive
-                        else "another transaction",
-                    )
-                await asyncio.sleep(self._LOCK_POLL_S)
-            # An exclusive lease could have started between the loop check and
-            # the acquire (it only waits on the tx lock, not on this check).
-            if self._exclusive:
-                raise self._busy(purpose, "an exclusive session")
+            self._note_lock_wait(time.monotonic() - _wait_start)
+            conn = await self._async_claim_tx(purpose, conn, wait_s)
+            have_tx = True
             conn.purpose = purpose
             conn.begin_transaction()
             yield conn
@@ -2719,14 +2699,7 @@ class SharedLink:
             # re-snapshot, zero out, and let the finally below record it, so
             # a slow transaction body is never charged as lock wait.
             _held = time.monotonic()
-            _charged, _wait_start = _held - _wait_start, _held
-            if _charged > 0.05:
-                # Only count meaningful waits; zero-contention acquires
-                # would just inflate the counters.
-                self._lock_wait_total_s += _charged
-                self._lock_waits += 1
-                self._lock_wait_max_s = max(self._lock_wait_max_s, _charged)
-            _wait_start = _held
+            self._note_lock_wait(_held - _wait_start)
             if is_user:
                 self._user_waiting = False
                 # Stamp on completion, not start: the warm window is meant to
@@ -2741,6 +2714,45 @@ class SharedLink:
                 self._tx_lock.release()
             self._note_tx(-1)
             self._maybe_idle()
+
+    def _note_lock_wait(self, waited: float) -> None:
+        """Record a lock-wait sample, ignoring sub-50ms zero-contention waits."""
+        if waited > 0.05:
+            self._lock_wait_total_s += waited
+            self._lock_waits += 1
+            self._lock_wait_max_s = max(self._lock_wait_max_s, waited)
+
+    async def _async_claim_tx(
+        self, purpose: str, conn: _RingConnection, wait_s: float
+    ) -> _RingConnection:
+        """
+        Take the transaction lock for one exchange, within a wait budget.
+
+        Returns the (possibly refreshed) connection with the lock held. Raises
+        a busy error against the current holder when the budget runs out, or
+        when an exclusive lease claimed the link between the loop check and
+        the acquire (it only waits on the tx lock, not on this check).
+        """
+        deadline = time.monotonic() + wait_s
+        while True:
+            if conn.dead.is_set():
+                # The link died (or an idle disconnect raced us) between the
+                # connect in acquire() and this iteration: get a fresh one,
+                # still within the same wait budget.
+                conn = await self._ensure_connected(purpose)
+            if not self._exclusive and not self._tx_lock.locked():
+                await self._tx_lock.acquire()
+                self._tx_holder = purpose
+                break
+            if time.monotonic() >= deadline:
+                holder = (
+                    "an exclusive session" if self._exclusive else "another transaction"
+                )
+                raise self._busy(purpose, holder)
+            await asyncio.sleep(self._LOCK_POLL_S)
+        if self._exclusive:
+            raise self._busy(purpose, "an exclusive session")
+        return conn
 
     @asynccontextmanager
     async def hold(

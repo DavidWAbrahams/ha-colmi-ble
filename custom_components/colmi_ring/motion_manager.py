@@ -1081,4 +1081,3 @@ class MotionManager:
                 listener(listening)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("Colmi ring wave state listener raised")
-
