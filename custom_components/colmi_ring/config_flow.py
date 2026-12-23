@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
-import voluptuous as vol
+import probatio
 from homeassistant import config_entries
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
@@ -216,26 +216,28 @@ class BlueprintFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):  # type: i
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Required(
+                    probatio.Required(
                         CONF_ADDRESS, default=self._discovered_address
                     ): selector.TextSelector(
                         selector.TextSelectorConfig(
                             type=selector.TextSelectorType.TEXT
                         ),
                     ),
-                    vol.Required(
+                    probatio.Required(
                         CONF_DEVICE_FAMILY,
                         default=self._discovered_family_hint or FAMILY_COLMI,
                     ): selector.SelectSelector(
                         selector.SelectSelectorConfig(
                             options=[
-                                {"value": FAMILY_COLMI, "label": "Colmi"},
-                                {
-                                    "value": FAMILY_YCBT,
-                                    "label": "Yucheng (YCBT: R20/R99 family)",
-                                },
+                                selector.SelectOptionDict(
+                                    value=FAMILY_COLMI, label="Colmi"
+                                ),
+                                selector.SelectOptionDict(
+                                    value=FAMILY_YCBT,
+                                    label="Yucheng (YCBT: R20/R99 family)",
+                                ),
                             ],
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
@@ -324,9 +326,9 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
+            data_schema=probatio.Schema(
                 {
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_HR_STALE_POLLS,
                         default=self.config_entry.options.get(CONF_HR_STALE_POLLS, 3),
                     ): selector.NumberSelector(
@@ -337,7 +339,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_POLL_MAX_INTERVAL,
                         default=self.config_entry.options.get(
                             CONF_POLL_MAX_INTERVAL, DEFAULT_POLL_MAX_INTERVAL
@@ -352,7 +354,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     ),
                     # Experiment: burst poll groups instead of serial
                     # command/reply; applies on reload (see api.py).
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_PIPELINE_POLL,
                         default=self.config_entry.options.get(
                             CONF_PIPELINE_POLL, False
@@ -361,7 +363,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     # --- Proximity ("Seen by") vote tunables -----------------
                     # See const.py for the semantics; the coordinator reads
                     # and clamps these live, so changes apply on reload.
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_PROXIMITY_SAMPLES_N,
                         default=self.config_entry.options.get(
                             CONF_PROXIMITY_SAMPLES_N,
@@ -375,7 +377,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_PROXIMITY_TOP_K,
                         default=self.config_entry.options.get(
                             CONF_PROXIMITY_TOP_K,
@@ -389,7 +391,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_PROXIMITY_VOTE_MARGIN,
                         default=self.config_entry.options.get(
                             CONF_PROXIMITY_VOTE_MARGIN,
@@ -407,7 +409,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     # ring heard only through sub-floor samples reports no
                     # room at all (see const.py; -94 ~= Bermuda's path-loss
                     # defaults at 20 m).
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_PROXIMITY_MIN_RSSI,
                         default=self.config_entry.options.get(
                             CONF_PROXIMITY_MIN_RSSI,
@@ -421,7 +423,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_GESTURE_HOLD_STILL_S,
                         default=self.config_entry.options.get(
                             CONF_GESTURE_HOLD_STILL_S, DEFAULT_GESTURE_HOLD_STILL_S
@@ -434,7 +436,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_GESTURE_HOLD_FLIP_S,
                         default=self.config_entry.options.get(
                             CONF_GESTURE_HOLD_FLIP_S, DEFAULT_GESTURE_HOLD_FLIP_S
@@ -447,7 +449,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_GESTURE_HOLD_RAISED_S,
                         default=self.config_entry.options.get(
                             CONF_GESTURE_HOLD_RAISED_S, DEFAULT_GESTURE_HOLD_RAISED_S
@@ -460,7 +462,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_GESTURE_HOLD_CHOP_S,
                         default=self.config_entry.options.get(
                             CONF_GESTURE_HOLD_CHOP_S, DEFAULT_GESTURE_HOLD_CHOP_S
@@ -473,7 +475,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_MOTION_STREAM_TIMEOUT,
                         default=self.config_entry.options.get(
                             CONF_MOTION_STREAM_TIMEOUT,
@@ -488,7 +490,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_WAVE_TIMEOUT,
                         default=self.config_entry.options.get(
                             CONF_WAVE_TIMEOUT, DEFAULT_WAVE_TIMEOUT
@@ -502,7 +504,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_MOTION_HOLE_AXIS,
                         default=self.config_entry.options.get(
                             CONF_MOTION_HOLE_AXIS, DEFAULT_MOTION_HOLE_AXIS
@@ -510,13 +512,15 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     ): selector.SelectSelector(
                         selector.SelectSelectorConfig(
                             options=[
-                                {"value": choice, "label": choice.upper()}
+                                selector.SelectOptionDict(
+                                    value=choice, label=choice.upper()
+                                )
                                 for choice in MOTION_HOLE_AXIS_CHOICES
                             ],
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_MOTION_SENSOR_UPDATE_S,
                         default=self.config_entry.options.get(
                             CONF_MOTION_SENSOR_UPDATE_S,
@@ -531,7 +535,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_VERTICAL_FLAT_DEG,
                         default=self.config_entry.options.get(
                             CONF_VERTICAL_FLAT_DEG, DEFAULT_VERTICAL_FLAT_DEG
@@ -544,7 +548,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_VERTICAL_UPRIGHT_DEG,
                         default=self.config_entry.options.get(
                             CONF_VERTICAL_UPRIGHT_DEG, DEFAULT_VERTICAL_UPRIGHT_DEG
@@ -559,13 +563,13 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_MOTION_LOG_SAMPLES,
                         default=self.config_entry.options.get(
                             CONF_MOTION_LOG_SAMPLES, False
                         ),
                     ): selector.BooleanSelector(),
-                    vol.Optional(
+                    probatio.Optional(
                         CONF_ENABLE_R10_MOTION_STREAM,
                         default=self.config_entry.options.get(
                             CONF_ENABLE_R10_MOTION_STREAM, False
@@ -576,7 +580,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
             ),
         )
 
-    def _touch_options(self) -> dict[vol.Optional, Any]:
+    def _touch_options(self) -> dict[probatio.Optional, Any]:
         """Touch-surface options, for rings that have a touch surface."""
         # The same gate setup used to build (or omit) the TouchManager, so the
         # options form offers touch settings exactly when some entity reads
@@ -584,7 +588,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
         if not ring_has_touch(self.hass, self.config_entry):
             return {}
         return {
-            vol.Optional(
+            probatio.Optional(
                 CONF_TOUCH_TIMEOUT,
                 default=self.config_entry.options.get(
                     CONF_TOUCH_TIMEOUT, DEFAULT_TOUCH_TIMEOUT
@@ -598,7 +602,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),
-            vol.Optional(
+            probatio.Optional(
                 CONF_TOUCH_SLEEP_MINUTES,
                 default=self.config_entry.options.get(
                     CONF_TOUCH_SLEEP_MINUTES, DEFAULT_TOUCH_SLEEP_MINUTES
@@ -611,7 +615,7 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),
-            vol.Optional(
+            probatio.Optional(
                 CONF_TOUCH_MULTI_TAP_WINDOW,
                 default=self.config_entry.options.get(
                     CONF_TOUCH_MULTI_TAP_WINDOW, DEFAULT_TOUCH_MULTI_TAP_WINDOW

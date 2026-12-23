@@ -456,7 +456,7 @@ class ColmiRingHrMonitoringSwitch(ColmiRingEntity, SwitchEntity):
         settings = self._current_settings()
         if settings is None:  # pragma: no cover - guarded by available
             return
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_hr_log_settings(
                 HeartRateLogSettings(
@@ -548,7 +548,7 @@ class ColmiRingHrvMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_hrv_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -626,7 +626,7 @@ class ColmiRingStressMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_stress_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -708,7 +708,7 @@ class ColmiRingTemperatureMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_temperature_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -789,7 +789,7 @@ class ColmiRingSpo2MonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_spo2_monitoring(enabled)
         except ColmiRingApiClientError as err:

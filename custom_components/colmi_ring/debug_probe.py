@@ -39,7 +39,7 @@ import json
 import time
 from typing import TYPE_CHECKING
 
-import voluptuous as vol
+import probatio
 from bleak.exc import BleakError
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_ADDRESS
@@ -106,24 +106,24 @@ _HID_DESCRIPTOR_SHORT_UUIDS = frozenset({"2908", "2901", "2902"})
 _MAX_DESCRIPTORS_PER_CHAR = 6
 _MAX_DESCRIPTOR_BYTES = 16
 
-SERVICE_SCHEMA = vol.Schema(
+SERVICE_SCHEMA = probatio.Schema(
     {
-        vol.Optional("entry_id"): str,
-        vol.Optional("address"): str,
-        vol.Optional("duration_s", default=60.0): vol.All(
-            vol.Coerce(float), vol.Range(min=5.0, max=900.0)
+        probatio.Optional("entry_id"): str,
+        probatio.Optional("address"): str,
+        probatio.Optional("duration_s", default=60.0): probatio.All(
+            probatio.Coerce(float), probatio.Range(min=5.0, max=900.0)
         ),
         # Frames and writes are lists of strings, but HA's field validation can
         # hand us a mapping or a JSON string instead of a list depending on how
         # the call was authored, so the schema is permissive here and
         # ``_as_items`` does the normalising (and reports bad shapes itself).
         # Each frame is plain hex, e.g. "3b 02 01 00 ..." (spaces optional).
-        vol.Optional("frames"): vol.Any(None, str, {str: object}, [object]),
+        probatio.Optional("frames"): probatio.Any(None, str, {str: object}, [object]),
         # Raw writes to any characteristic: "UUID = hex bytes", where UUID may
         # be a Bluetooth SIG 16-bit assigned number ("2a4c") or a full 128-bit
         # UUID. Needed to drive paths the UART codec does not know about.
-        vol.Optional("writes"): vol.Any(None, str, {str: object}, [object]),
-        vol.Optional("subscribe_all", default=True): bool,
+        probatio.Optional("writes"): probatio.Any(None, str, {str: object}, [object]),
+        probatio.Optional("subscribe_all", default=True): bool,
     }
 )
 

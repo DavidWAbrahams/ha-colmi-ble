@@ -136,7 +136,7 @@ class YcbtRingMonitorIntervalNumber(ColmiRingEntity, NumberEntity):
         """Write the interval to the ring, then persist it in the options."""
         self._assert_ring_free()
         entry = self.coordinator.config_entry
-        client = entry.runtime_data.client
+        client = self._ycbt_client()
         try:
             accepted = await client.async_set_monitor_interval(int(value))
         except ColmiRingApiClientError as err:
@@ -207,7 +207,7 @@ class ColmiRingHrIntervalNumber(ColmiRingEntity, NumberEntity):
         # them can disable recording on firmware that honours those fields,
         # so reuse the ring's own last-reported values.
         extra = settings.extra if settings else b"\x00\x00\x00\x00"
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_hr_log_settings(
                 HeartRateLogSettings(enabled=enabled, interval=int(value), extra=extra)

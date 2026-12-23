@@ -152,7 +152,7 @@ class BackfillManager:
         self._hass = hass
         self._entry_id = entry_id
         # Store signature is Store(hass, version, key).
-        self._store: Store[dict[str, str]] = Store(
+        self._store: Store[dict[str, dict[str, Any]]] = Store(
             hass,
             STORAGE_VERSION,
             f"{DOMAIN}_backfill_{entry_id}",

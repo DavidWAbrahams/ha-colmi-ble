@@ -76,7 +76,6 @@
     "@DavidWAbrahams"
   ],
   "config_flow": true,
-  "homeassistant": "2026.12.0",
   "dependencies": [
     "bluetooth_adapters"
   ],

@@ -27,7 +27,7 @@ from homeassistant.core import HomeAssistant, callback
 try:
     from homeassistant.components.device_tracker import BaseScannerEntity
 except ImportError:
-    from homeassistant.components.device_tracker.config_entry import (
+    from homeassistant.components.device_tracker.config_entry import (  # type: ignore[no-redef]
         BaseScannerEntity,
     )
 

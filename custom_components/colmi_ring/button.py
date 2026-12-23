@@ -132,7 +132,7 @@ class ColmiRingBlinkButton(ColmiRingEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Press the button."""
-        await self.coordinator.config_entry.runtime_data.client.async_blink_twice()
+        await self._colmi_client().async_blink_twice()
 
 
 class ColmiRingRebootButton(ColmiRingEntity, ButtonEntity):
@@ -157,7 +157,7 @@ class ColmiRingRebootButton(ColmiRingEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Press the button."""
-        await self.coordinator.config_entry.runtime_data.client.async_reboot()
+        await self._colmi_client().async_reboot()
 
 
 class ColmiRingSpo2Button(ColmiRingEntity, ButtonEntity):
@@ -315,7 +315,7 @@ class ColmiRingHrvButton(ColmiRingEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Take an on-demand HRV reading and publish it to the sensor."""
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             reading = await client.async_take_hrv()
             if reading.get("hrv") is None:
@@ -362,7 +362,7 @@ class ColmiRingTemperatureButton(ColmiRingEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Take an on-demand skin-temperature reading and publish it."""
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._ycbt_client()
         try:
             reading = await client.async_take_temperature()
             if reading.get("skin_temperature") is None:
