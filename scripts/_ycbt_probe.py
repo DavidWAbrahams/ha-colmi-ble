@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Phase 0 discovery probe for Yucheng YCBT-SDK rings (R20 family / R99).
 
