@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline check of ``_accel_probe.report_camera_gesture``.
 
