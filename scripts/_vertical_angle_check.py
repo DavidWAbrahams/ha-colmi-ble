@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline sanity checks for VerticalAngleTracker (temporary, not part of the package).
 
