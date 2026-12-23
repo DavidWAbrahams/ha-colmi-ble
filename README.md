@@ -99,7 +99,7 @@ five sensors:
 | `sensor.<ring>_acceleration_x` | X axis                            | `g`     | the ring    |
 | `sensor.<ring>_acceleration_y` | Y axis                            | `g`     | the ring    |
 | `sensor.<ring>_acceleration_z` | Z axis                            | `g`     | the ring    |
-| `sensor.<ring>_acceleration`   | `sqrt(x^2 + y^2 + z^2)` in `g`    | `g`     | the ring    |
+| `sensor.<ring>_acceleration`   | `sqrt(x^2 + y^2 + z^2)`.          | `g`     | the ring    |
 | `sensor.<ring>_vertical_angle` | 0° (horizontal) to 90° (vertical) | degrees | the floor   |
 
 On my R02 ring, the axis are like this:
