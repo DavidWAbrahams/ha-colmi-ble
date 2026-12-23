@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Self-test for the pure YCBT codec (no BLE, no Home Assistant).
 
