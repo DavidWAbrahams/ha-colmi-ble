@@ -51,7 +51,7 @@ def _advertised_name(hass: HomeAssistant, entry: ColmiRingConfigEntry) -> str:
     ble_device = async_ble_device_from_address(hass, address_key, connectable=True)
     if ble_device is None:
         return ""
-    return ble_device.name or ble_device.title or ""
+    return ble_device.name or ""
 
 
 @callback

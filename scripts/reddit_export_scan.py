@@ -42,8 +42,7 @@ PROFANITY_HIGH = [
     r"\bbullshit\b",
 ]
 PROFANITY_LOW = [
-    r"\bass\b(?!s)"          # avoid "assassin", "assistant", "pass" handled by \b
-    ,
+    r"\bass\b(?!s)",  # avoid "assassin", "assistant", "pass" handled by \b
     r"\bwtf\b",
     r"\bstfu\b",
     r"\bdamn\b",
@@ -121,8 +120,16 @@ DEROGATORY = [
 # Subreddits that are inherently political/edgy - flag for review even if
 # the text itself is clean.
 RISKY_SUBREDDITS = {
-    "unpopularopinion", "fuckcars", "politics", "conservative", "liberal",
-    "the_donald", "news", "worldnews", "europe", "europeans",
+    "unpopularopinion",
+    "fuckcars",
+    "politics",
+    "conservative",
+    "liberal",
+    "the_donald",
+    "news",
+    "worldnews",
+    "europe",
+    "europeans",
 }
 
 CATEGORIES = [
@@ -135,7 +142,7 @@ CATEGORIES = [
 
 @dataclass
 class Item:
-    kind: str          # "comment" or "post"
+    kind: str  # "comment" or "post"
     permalink: str
     subreddit: str
     body: str
@@ -198,30 +205,41 @@ def classify(kind: str, obj: dict, source: str) -> Item | None:
             continue
         sub = str(rec.get("subreddit") or "").replace("/r/", "")
         permalink = str(rec.get("permalink") or rec.get("context") or "")
-        items.append(Item(kind=kind, permalink=permalink, subreddit=sub,
-                          body=body, title=title))
-    return items[0] if len(items) == 1 else (Item(kind=kind, permalink="",
-                                                  subreddit="", body="", title="") if items else None)
+        items.append(
+            Item(kind=kind, permalink=permalink, subreddit=sub, body=body, title=title)
+        )
+    return (
+        items[0]
+        if len(items) == 1
+        else (
+            Item(kind=kind, permalink="", subreddit="", body="", title="")
+            if items
+            else None
+        )
+    )
 
 
 def analyze(item: Item, compiled: dict) -> None:
     text = f"{item.title} {item.body}"
-    for name, high_pats, low_pats in CATEGORIES:
+    for name, _high_pats, _low_pats in CATEGORIES:
         highs = compiled[name][0]
         lows = compiled[name][1]
         for pat in highs:
             m = pat.search(text)
             if m:
                 item.flags.append(f"HIGH:{name}")
-                item.evidence.append(f"[{name}] ...{excerpt(text, m.start(), m.end())}...")
+                item.evidence.append(
+                    f"[{name}] ...{excerpt(text, m.start(), m.end())}..."
+                )
         for pat in lows:
             m = pat.search(text)
             if m:
                 item.flags.append(f"LOW:{name}")
-                item.evidence.append(f"[{name}?] ...{excerpt(text, m.start(), m.end())}...")
+                item.evidence.append(
+                    f"[{name}?] ...{excerpt(text, m.start(), m.end())}..."
+                )
     # Relationship escalation: mention + negative in same comment
-    if any(f.startswith("LOW:relationship") or f.startswith("HIGH:relationship")
-           for f in item.flags):
+    if any(f.startswith(("LOW:relationship", "HIGH:relationship")) for f in item.flags):
         for pat in _compile(RELATIONSHIP_NEGATIVE):
             if pat.search(text):
                 item.flags.append("ESCALATE:relationship+negative")
@@ -240,8 +258,12 @@ def excerpt(text: str, start: int, end: int, pad: int = 60) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("export", help="Path to extracted export dir or .zip")
-    ap.add_argument("-o", "--output", default="reddit_deletion_report.md",
-                    help="Markdown report path (default: reddit_deletion_report.md)")
+    ap.add_argument(
+        "-o",
+        "--output",
+        default="reddit_deletion_report.md",
+        help="Markdown report path (default: reddit_deletion_report.md)",
+    )
     args = ap.parse_args()
 
     path = Path(args.export)
@@ -252,7 +274,10 @@ def main() -> int:
     compiled = {
         "profanity": (_compile(PROFANITY_HIGH), _compile(PROFANITY_LOW)),
         "politics": (_compile(POLITICS_HIGH), _compile(POLITICS_LOW)),
-        "relationship": (_compile(RELATIONSHIP_MENTION), _compile(RELATIONSHIP_NEGATIVE)),
+        "relationship": (
+            _compile(RELATIONSHIP_MENTION),
+            _compile(RELATIONSHIP_NEGATIVE),
+        ),
         "derogatory": (_compile(DEROGATORY), []),
     }
 
@@ -262,9 +287,14 @@ def main() -> int:
     for obj, source in iter_json_files(path):
         kind = "comment" if "comment" in source.lower() else "post"
         # Legacy combined file: list of comments
-        if isinstance(obj, list) and obj and isinstance(obj[0], dict) and "body" in obj[0]:
+        if (
+            isinstance(obj, list)
+            and obj
+            and isinstance(obj[0], dict)
+            and "body" in obj[0]
+        ):
             kind = "comment"
-        for rec in (obj if isinstance(obj, list) else [obj]):
+        for rec in obj if isinstance(obj, list) else [obj]:
             if not isinstance(rec, dict):
                 continue
             body = _norm(str(rec.get("body") or ""))
@@ -280,7 +310,7 @@ def main() -> int:
                 title=title,
             )
             analyze(item, compiled)
-            if any(f.startswith("HIGH") or f.startswith("ESCALATE") for f in item.flags):
+            if any(f.startswith(("HIGH", "ESCALATE")) for f in item.flags):
                 high.append(item)
             elif item.flags:
                 low.append(item)
@@ -301,8 +331,7 @@ def main() -> int:
         lines.append(head)
         if it.permalink:
             lines.append(f"{it.permalink}")
-        for ev in it.evidence:
-            lines.append(f"- {ev}")
+        lines.extend(f"- {ev}" for ev in it.evidence)
         lines.append("")
         lines.append(f"> {it.body[:600]}")
         lines.append("")

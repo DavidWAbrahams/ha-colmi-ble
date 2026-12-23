@@ -17,8 +17,6 @@ from collections import deque
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from custom_components.colmi_ring.api import (
     ColmiRingApiClient,
     ColmiRingApiClientBusyError,
@@ -399,7 +397,7 @@ class _FakeConn:
 
     async def get_hr_log_settings(self):  # noqa: ANN201
         self.commands.append("hr_settings")
-        return None
+        return
 
     async def get_battery(self):  # noqa: ANN201
         self.commands.append("battery")
@@ -430,7 +428,7 @@ class _FakeConn:
         # The real method takes an optional target day (the group-4 previous-day
         # backfill passes one); accept it so the extension path works.
         self.commands.append("hr_log")
-        return None
+        return
 
     async def get_hrv_pref(self):  # noqa: ANN201
         self.commands.append("hrv_pref")
@@ -453,11 +451,11 @@ class _FakeConn:
     # poll's "empty history" branch runs without a real ring.
     async def get_stress_log(self):  # noqa: ANN201
         self.commands.append("stress")
-        return None
+        return
 
     async def get_hrv_log(self, days_ago=0):  # noqa: ANN001, ANN201
         self.commands.append("hrv_history")
-        return None
+        return
 
     async def get_temperature_log(self):  # noqa: ANN201
         self.commands.append("temperature")
@@ -465,7 +463,7 @@ class _FakeConn:
 
     async def get_sleep_log(self):  # noqa: ANN201
         self.commands.append("sleep")
-        return None
+        return
 
     async def get_spo2_log(self):  # noqa: ANN201
         self.commands.append("spo2_history")

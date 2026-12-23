@@ -84,9 +84,20 @@ class _StubLoader(importlib.abc.Loader):
         return None
 
 
+# ``probatio`` replaced ``voluptuous`` in HA 2026.12's schema APIs; stub it
+# only when the real package is absent (offline dev env), never over a real
+# install in CI.
+try:
+    import probatio as _probatio_real  # noqa: F401
+except ImportError:
+    _STUBBED_TOP_LEVELS = ("homeassistant", "bleak_retry_connector", "probatio")
+else:
+    _STUBBED_TOP_LEVELS = ("homeassistant", "bleak_retry_connector")
+
+
 class _StubFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".", 1)[0] not in ("homeassistant", "bleak_retry_connector"):
+        if fullname.split(".", 1)[0] not in _STUBBED_TOP_LEVELS:
             return None
         return importlib.machinery.ModuleSpec(fullname, _StubLoader())
 
@@ -214,6 +225,7 @@ _ha_util.__path__ = []
 _ha_util.dt = _dt_mod
 sys.modules["homeassistant.util"] = _ha_util
 sys.modules["homeassistant.util.dt"] = _dt_mod
+
 
 # A real ``homeassistant.core`` carrying a pass-through ``callback`` decorator.
 # The auto-dummy would turn ``@callback`` into a non-callable instance (the

@@ -53,6 +53,7 @@ ignore = [
     "FBT", # quick scripts take plain boolean flags
     "ICN", # import aliases are personal taste in dev tools
     "INP001", # scripts/ is intentionally not a package
+    "C901", # probe runners are long straight-line procedures, not libraries
     "PLC", "PLR", "PLW", # complexity and repetition are acceptable in checks
     "PT", # the selftests assert with plain asserts, not pytest fixtures
     "RUF", # collection-sugar preferences are not worth churn here

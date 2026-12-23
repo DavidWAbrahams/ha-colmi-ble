@@ -28,7 +28,9 @@ def _u16(value: int) -> list[int]:
     return [value & 0xFF, (value >> 8) & 0xFF]
 
 
-def _session(days_ago: int, start_min: int, end_min: int, stages: list[tuple[int, int]]) -> list[int]:
+def _session(
+    days_ago: int, start_min: int, end_min: int, stages: list[tuple[int, int]]
+) -> list[int]:
     """Lay out one session: days-ago, byte-count, start u16, end u16, stages."""
     session_bytes = 4 + 2 * len(stages)
     body = [days_ago, session_bytes, *_u16(start_min), *_u16(end_min)]
@@ -69,11 +71,21 @@ def test_empty_payload_yields_no_sessions(monkeypatch) -> None:
 def test_single_session_decode(monkeypatch) -> None:
     _pin_now(monkeypatch)
     # start 120 (02:00) .. end 240 (04:00): stages sum to the 120-minute span.
-    payload = bytearray([0x01, *_session(0, 120, 240, [
-        (sleep.STAGE_LIGHT, 30),
-        (sleep.STAGE_DEEP, 60),
-        (sleep.STAGE_REM, 30),
-    ])])
+    payload = bytearray(
+        [
+            0x01,
+            *_session(
+                0,
+                120,
+                240,
+                [
+                    (sleep.STAGE_LIGHT, 30),
+                    (sleep.STAGE_DEEP, 60),
+                    (sleep.STAGE_REM, 30),
+                ],
+            ),
+        ]
+    )
     sessions = sleep.parse_sleep_sessions(payload)
     assert len(sessions) == 1, f"expected one session, got {len(sessions)}"
     s = sessions[0]
@@ -93,11 +105,21 @@ def test_days_ago_and_overnight_anchor(monkeypatch) -> None:
     _pin_now(monkeypatch)
     # days_ago=1, and start>end (began before UTC midnight): the session and its
     # first stage are anchored a day before the offset day's midnight.
-    payload = bytearray([0x01, *_session(1, 1380, 60, [
-        (sleep.STAGE_LIGHT, 60),
-        (sleep.STAGE_DEEP, 60),
-        (sleep.STAGE_LIGHT, 60),
-    ])])
+    payload = bytearray(
+        [
+            0x01,
+            *_session(
+                1,
+                1380,
+                60,
+                [
+                    (sleep.STAGE_LIGHT, 60),
+                    (sleep.STAGE_DEEP, 60),
+                    (sleep.STAGE_LIGHT, 60),
+                ],
+            ),
+        ]
+    )
     (s,) = sleep.parse_sleep_sessions(payload)
     # offset day = NOW - 1 day at midnight = 2026-11-10 00:00.
     offset_midnight = datetime(2026, 11, 10, 0, 0, 0, tzinfo=UTC)
@@ -108,11 +130,21 @@ def test_days_ago_and_overnight_anchor(monkeypatch) -> None:
 
 def test_zero_minute_record_skipped(monkeypatch) -> None:
     _pin_now(monkeypatch)
-    payload = bytearray([0x01, *_session(0, 100, 200, [
-        (sleep.STAGE_DEEP, 50),
-        (sleep.STAGE_AWAKE, 0),  # ignored: advances nothing
-        (sleep.STAGE_LIGHT, 50),
-    ])])
+    payload = bytearray(
+        [
+            0x01,
+            *_session(
+                0,
+                100,
+                200,
+                [
+                    (sleep.STAGE_DEEP, 50),
+                    (sleep.STAGE_AWAKE, 0),  # ignored: advances nothing
+                    (sleep.STAGE_LIGHT, 50),
+                ],
+            ),
+        ]
+    )
     (s,) = sleep.parse_sleep_sessions(payload)
     assert [st.label for st in s.stages] == ["deep", "light"]
     # The skipped record did not consume clock time: stages stay contiguous.
@@ -121,11 +153,21 @@ def test_zero_minute_record_skipped(monkeypatch) -> None:
 
 def test_stage_at_selects_containing_window(monkeypatch) -> None:
     _pin_now(monkeypatch)
-    payload = bytearray([0x01, *_session(0, 120, 240, [
-        (sleep.STAGE_LIGHT, 30),
-        (sleep.STAGE_DEEP, 60),
-        (sleep.STAGE_REM, 30),
-    ])])
+    payload = bytearray(
+        [
+            0x01,
+            *_session(
+                0,
+                120,
+                240,
+                [
+                    (sleep.STAGE_LIGHT, 30),
+                    (sleep.STAGE_DEEP, 60),
+                    (sleep.STAGE_REM, 30),
+                ],
+            ),
+        ]
+    )
     (s,) = sleep.parse_sleep_sessions(payload)
     # Mid-deep: 03:00.
     mid = s.stage_at(MIDNIGHT + timedelta(minutes=180))
@@ -185,7 +227,9 @@ def test_current_stage_tracks_covering_window(monkeypatch) -> None:
     assert end is not None
     assert covering is True
     # Mid-rem (05:30) tracks forward through the night.
-    label, _end, _cov = _current_sleep_stage(sessions, MIDNIGHT + timedelta(minutes=330))
+    label, _end, _cov = _current_sleep_stage(
+        sessions, MIDNIGHT + timedelta(minutes=330)
+    )
     assert label == "rem"
 
 

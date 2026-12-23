@@ -76,7 +76,6 @@
     "@DavidWAbrahams"
   ],
   "config_flow": true,
-  "homeassistant": "2026.12.0",
   "dependencies": [
     "bluetooth_adapters"
   ],
@@ -87,5 +86,5 @@
   "requirements": [
     "bleak-retry-connector>=4.7.1"
   ],
-  "version": "0.8.13"
+  "version": "0.8.14"
 }

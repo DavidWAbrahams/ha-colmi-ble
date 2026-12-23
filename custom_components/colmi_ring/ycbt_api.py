@@ -723,7 +723,7 @@ class YcbtRingApiClient:
         # Last known HRV (ms): same persist-across-polls reason as
         # _skin_reading; rides in the same all-metrics records.
         self._hrv_reading: dict[str, Any] | None = None
-        self._store = Store(
+        self._store: Store[dict[str, int]] = Store(
             hass,
             _HWM_STORE_VERSION,
             f"colmi_ring_ycbt_hwm2_{ring_address.lower()}",

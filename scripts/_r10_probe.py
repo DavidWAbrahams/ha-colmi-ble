@@ -163,7 +163,10 @@ async def run(address: str, listen_seconds: float) -> int:
         # Fall back: any write-capable characteristic in the vendor service.
         for service in client.services:
             for char in service.characteristics:
-                if "write" in char.properties or "write-without-response" in char.properties:
+                if (
+                    "write" in char.properties
+                    or "write-without-response" in char.properties
+                ):
                     rx_char = char
                     break
             if rx_char:

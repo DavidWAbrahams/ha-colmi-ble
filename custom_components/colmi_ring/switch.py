@@ -75,8 +75,14 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .api import ColmiRingApiClientError
 from .colmi_codec.hr_settings import HeartRateLogSettings
-from .const import LOGGER, measurement_busy_message
+from .const import (
+    CONF_ENABLE_R10_MOTION_STREAM,
+    LOGGER,
+    measurement_busy_message,
+    needs_reboot_on_motion_stop,
+)
 from .entity import ColmiRingEntity
+from .ring_identity import ring_model_name
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -101,7 +107,7 @@ UNIQUE_ID_SUFFIX = STREAM_UNIQUE_ID_SUFFIX
 
 
 async def async_setup_entry(
-    hass: HomeAssistant,  # noqa: ARG001 Unused function argument: `hass`
+    hass: HomeAssistant,
     entry: ColmiRingConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
@@ -117,9 +123,6 @@ async def async_setup_entry(
     unless the user explicitly enables the debug opt-in option
     ``enable_r10_motion_stream``.
     """
-    from .const import CONF_ENABLE_R10_MOTION_STREAM, needs_reboot_on_motion_stop
-    from .ring_identity import ring_model_name
-
     motion = entry.runtime_data.motion
     if motion is None:  # pragma: no cover - setup order guard
         LOGGER.debug("Colmi ring switches have no motion manager")
@@ -138,26 +141,28 @@ async def async_setup_entry(
         entities.append(
             ColmiRingMotionStreamSwitch(coordinator=entry.runtime_data.coordinator)
         )
-    entities.extend([
-        ColmiRingHrMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
-        # Registered for every Colmi-family ring like the HR switch, but
-        # self-grades to unavailable on rings whose capability bit rules out
-        # HRV (they are never queried, so the state stays unknown).
-        ColmiRingHrvMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
-        # Same pattern for skin temperature: offered to every Colmi ring but
-        # unavailable unless the ring answered the 0x3A capability/preference
-        # query, which only rings with the temperature capability do.
-        ColmiRingTemperatureMonitoringSwitch(
-            coordinator=entry.runtime_data.coordinator
-        ),
-        # And for blood oxygen: offered to every Colmi ring but unavailable
-        # unless the ring answered the 0x2C capability/preference query, which
-        # only rings with the blood-oxygen capability do.
-        ColmiRingSpo2MonitoringSwitch(coordinator=entry.runtime_data.coordinator),
-        # Stress monitoring (0x36): same pattern. Rings without the stress
-        # capability bit never answer the query, so the switch stays unavailable.
-        ColmiRingStressMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
-    ])
+    entities.extend(
+        [
+            ColmiRingHrMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
+            # Registered for every Colmi-family ring like the HR switch, but
+            # self-grades to unavailable on rings whose capability bit rules out
+            # HRV (they are never queried, so the state stays unknown).
+            ColmiRingHrvMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
+            # Same pattern for skin temperature: offered to every Colmi ring but
+            # unavailable unless the ring answered the 0x3A capability/preference
+            # query, which only rings with the temperature capability do.
+            ColmiRingTemperatureMonitoringSwitch(
+                coordinator=entry.runtime_data.coordinator
+            ),
+            # And for blood oxygen: offered to every Colmi ring but unavailable
+            # unless the ring answered the 0x2C capability/preference query, which
+            # only rings with the blood-oxygen capability do.
+            ColmiRingSpo2MonitoringSwitch(coordinator=entry.runtime_data.coordinator),
+            # Stress monitoring (0x36): same pattern. Rings without the stress
+            # capability bit never answer the query, so the switch stays unavailable.
+            ColmiRingStressMonitoringSwitch(coordinator=entry.runtime_data.coordinator),
+        ]
+    )
     # The touch switch follows the manager rather than the model name, so there
     # is one source for "this ring has a touch surface" (see __init__).
     if entry.runtime_data.touch is not None:
@@ -451,7 +456,7 @@ class ColmiRingHrMonitoringSwitch(ColmiRingEntity, SwitchEntity):
         settings = self._current_settings()
         if settings is None:  # pragma: no cover - guarded by available
             return
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_hr_log_settings(
                 HeartRateLogSettings(
@@ -543,7 +548,7 @@ class ColmiRingHrvMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_hrv_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -621,7 +626,7 @@ class ColmiRingStressMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_stress_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -703,7 +708,7 @@ class ColmiRingTemperatureMonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_temperature_monitoring(enabled)
         except ColmiRingApiClientError as err:
@@ -784,7 +789,7 @@ class ColmiRingSpo2MonitoringSwitch(ColmiRingEntity, SwitchEntity):
     async def _async_set_monitoring(self, enabled: bool) -> None:
         """Write the preference and refresh so the state shows the ring's."""
         self._assert_ring_free()
-        client = self.coordinator.config_entry.runtime_data.client
+        client = self._colmi_client()
         try:
             result = await client.async_set_spo2_monitoring(enabled)
         except ColmiRingApiClientError as err:

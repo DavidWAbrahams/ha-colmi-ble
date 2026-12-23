@@ -90,9 +90,7 @@ def read_sleep_packet(days_ago: int = REQUEST_TODAY) -> bytearray:
     The big-data payload is the single day-offset byte; ``0`` asks for the
     current day (the only one that yields the in-progress night while sleeping).
     """
-    return big_data.build_request(
-        big_data.TYPE_SLEEP, bytearray([days_ago & 0xFF])
-    )
+    return big_data.build_request(big_data.TYPE_SLEEP, bytearray([days_ago & 0xFF]))
 
 
 @dataclass(frozen=True)

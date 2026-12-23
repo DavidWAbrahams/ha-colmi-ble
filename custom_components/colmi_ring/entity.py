@@ -9,8 +9,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import ColmiRingApiClient
 from .const import STREAM_BUSY_MESSAGE, measurement_busy_message
 from .coordinator import ColmiRingDataUpdateCoordinator
+from .ycbt_api import YcbtRingApiClient
 
 if TYPE_CHECKING:
     from .motion_manager import MotionManager
@@ -32,6 +34,20 @@ class ColmiRingEntity(CoordinatorEntity[ColmiRingDataUpdateCoordinator]):
                 ),
             },
         )
+
+    def _colmi_client(self) -> ColmiRingApiClient:
+        """Colmi client; only registered for Colmi rings."""
+        client = self.coordinator.config_entry.runtime_data.client
+        if not isinstance(client, ColmiRingApiClient):
+            raise HomeAssistantError("This control is not available on Yucheng rings")
+        return client
+
+    def _ycbt_client(self) -> YcbtRingApiClient:
+        """Yucheng client; only registered for Yucheng rings."""
+        client = self.coordinator.config_entry.runtime_data.client
+        if not isinstance(client, YcbtRingApiClient):
+            raise HomeAssistantError("This control is not available on Colmi rings")
+        return client
 
     def _motion_manager(self) -> MotionManager | None:
         """The stream owner, or None if motion detection is not set up."""

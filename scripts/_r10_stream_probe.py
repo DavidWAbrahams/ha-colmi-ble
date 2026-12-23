@@ -102,7 +102,9 @@ class PacketLog:
 
     def note(self, phase: str, label: str) -> None:
         self.phase = phase
-        self.events.append({"t": time.monotonic() - self.t0, "phase": phase, "mark": label})
+        self.events.append(
+            {"t": time.monotonic() - self.t0, "phase": phase, "mark": label}
+        )
         print(f"  [{phase}] {label}")
 
     def packet(self, char: str, data: bytes) -> None:
@@ -150,7 +152,10 @@ def stream_stats(log: PacketLog, phase: str) -> dict:
         "packets": len(events),
         "span_s": round(span, 2),
         "hz": round(len(events) / span, 2) if span > 0.5 else None,
-        "cmd_type_counts": {f"0x{c:02X}/0x{t:02X}" if t is not None else f"0x{c:02X}": n for (c, t), n in sorted(types.items())},
+        "cmd_type_counts": {
+            f"0x{c:02X}/0x{t:02X}" if t is not None else f"0x{c:02X}": n
+            for (c, t), n in sorted(types.items())
+        },
     }
 
 
@@ -168,14 +173,18 @@ async def connect_with_retry(client: BleakClient, attempts: int = 6) -> None:
     raise RuntimeError(f"could not connect after {attempts} attempts") from last_error
 
 
-async def send(client: BleakClient, rx_char, packet: bytearray, log: PacketLog, label: str) -> None:
+async def send(
+    client: BleakClient, rx_char, packet: bytearray, log: PacketLog, label: str
+) -> None:
     props = set(rx_char.properties)
     needs_response = "write-without-response" not in props and "write" in props
     print(f"  >> {describe(bytes(packet))} {bytes(packet).hex(' ')}  ({label})")
     await client.write_gatt_char(rx_char, bytes(packet), response=needs_response)
 
 
-async def listen(client: BleakClient, seconds: float, log: PacketLog, label: str) -> None:
+async def listen(
+    client: BleakClient, seconds: float, log: PacketLog, label: str
+) -> None:
     print(f"  .. listening {seconds:.0f}s ({label})")
     await asyncio.sleep(seconds)
 
@@ -297,28 +306,50 @@ async def run(args: argparse.Namespace) -> int:
     try:
         # Phase 0: baseline. What does the ring emit on its own?
         log.note("baseline", "listening for unsolicited traffic")
-        if not await run_step("baseline", lambda: listen(client, args.baseline_s, log, "baseline"), args.baseline_s + 5):
+        if not await run_step(
+            "baseline",
+            lambda: listen(client, args.baseline_s, log, "baseline"),
+            args.baseline_s + 5,
+        ):
             raise RuntimeError("link dropped during baseline")
 
         # Host introduction, like the integration sends on connect.
         if not await run_step(
             "intro",
-            lambda: send(client, rx_char, make_packet(CMD_HOST_INTRO, bytes([0x01, 0x00]) + b"HA"), log, "host intro"),
+            lambda: send(
+                client,
+                rx_char,
+                make_packet(CMD_HOST_INTRO, bytes([0x01, 0x00]) + b"HA"),
+                log,
+                "host intro",
+            ),
             10.0,
         ):
             raise RuntimeError("link dropped sending intro")
-        if not await run_step("intro-echo", lambda: listen(client, 2.0, log, "intro echo"), 7.0):
+        if not await run_step(
+            "intro-echo", lambda: listen(client, 2.0, log, "intro echo"), 7.0
+        ):
             raise RuntimeError("link dropped after intro")
 
         # Phase 1: timed raw stream start.
         log.note("start", f"69 0D start, duration {args.duration}s")
         if not await run_step(
             "stream-start",
-            lambda: send(client, rx_char, realtime_start_packet(args.duration), log, "timed start"),
+            lambda: send(
+                client,
+                rx_char,
+                realtime_start_packet(args.duration),
+                log,
+                "timed start",
+            ),
             10.0,
         ):
             raise RuntimeError("link dropped sending stream start")
-        if not await run_step("stream-watch", lambda: listen(client, args.stream_s, log, "type-13 watch"), args.stream_s + 5):
+        if not await run_step(
+            "stream-watch",
+            lambda: listen(client, args.stream_s, log, "type-13 watch"),
+            args.stream_s + 5,
+        ):
             raise RuntimeError("link dropped during stream watch")
 
         # Phase 1b: motion stimulus (the only interactive phase).
@@ -336,10 +367,20 @@ async def run(args: argparse.Namespace) -> int:
             print("  link is down; reconnecting to deliver the stop frame")
             if not await reconnect(client, lambda: rx_char, on_notify, log):
                 raise RuntimeError("could not reconnect to send the stop frame")
-        print("\n>>> WATCH THE RING'S LEDS: do they keep blinking after the stop frame?")
-        if not await run_step("stop", lambda: send(client, rx_char, realtime_stop_packet(), log, "stop"), 10.0):
+        print(
+            "\n>>> WATCH THE RING'S LEDS: do they keep blinking after the stop frame?"
+        )
+        if not await run_step(
+            "stop",
+            lambda: send(client, rx_char, realtime_stop_packet(), log, "stop"),
+            10.0,
+        ):
             print("  !! stop frame failed even after reconnect")
-        if not await run_step("stop-watch", lambda: listen(client, args.stop_watch_s, log, "stop watch"), args.stop_watch_s + 5):
+        if not await run_step(
+            "stop-watch",
+            lambda: listen(client, args.stop_watch_s, log, "stop watch"),
+            args.stop_watch_s + 5,
+        ):
             print("  (link dropped during stop watch; stats below still valid)")
 
         # Phase 3: control -- classic RAW mode.
@@ -349,13 +390,35 @@ async def run(args: argparse.Namespace) -> int:
                 print("  link is down; reconnecting for the RAW control")
                 if not await reconnect(client, lambda: rx_char, on_notify, log):
                     print("  !! skipping RAW control: could not reconnect")
-            if not await run_step("raw-start", lambda: send(client, rx_char, raw_start_packet(), log, "raw start"), 10.0):
+            if not await run_step(
+                "raw-start",
+                lambda: send(client, rx_char, raw_start_packet(), log, "raw start"),
+                10.0,
+            ):
                 print("  !! RAW control skipped: link down")
-            if not await run_step("raw-watch", lambda: listen(client, args.control_s, log, "raw watch"), args.control_s + 5):
+            if not await run_step(
+                "raw-watch",
+                lambda: listen(client, args.control_s, log, "raw watch"),
+                args.control_s + 5,
+            ):
                 raise RuntimeError("link dropped during raw watch")
-            if not await run_step("raw-stop", lambda: send(client, rx_char, make_packet(CMD_RAW_MODE, bytearray([0x02])), log, "raw stop"), 10.0):
+            if not await run_step(
+                "raw-stop",
+                lambda: send(
+                    client,
+                    rx_char,
+                    make_packet(CMD_RAW_MODE, bytearray([0x02])),
+                    log,
+                    "raw stop",
+                ),
+                10.0,
+            ):
                 raise RuntimeError("link dropped sending raw stop")
-            if not await run_step("raw-stop-watch", lambda: listen(client, 3.0, log, "raw stop watch"), 8.0):
+            if not await run_step(
+                "raw-stop-watch",
+                lambda: listen(client, 3.0, log, "raw stop watch"),
+                8.0,
+            ):
                 raise RuntimeError("link dropped during raw stop watch")
 
         # Summaries.
@@ -365,7 +428,9 @@ async def run(args: argparse.Namespace) -> int:
             print(f"  {stats}")
 
         verdict = "inconclusive"
-        start_events = [e for e in log.events if e.get("phase") == "start" and "hex" in e]
+        start_events = [
+            e for e in log.events if e.get("phase") == "start" and "hex" in e
+        ]
         type13 = [e for e in start_events if e["cmd"] == 0x69 and e["type"] == 0x0D]
         if not start_events:
             verdict = "ring emitted NOTHING after the 69 0D start (firmware does not stream type-13)"
@@ -390,13 +455,32 @@ async def run(args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--address", default=ADDRESS)
-    parser.add_argument("--duration", type=int, default=60, help="stream duration in the start frame")
-    parser.add_argument("--stream-s", type=float, default=30.0, help="seconds to watch after start")
-    parser.add_argument("--stop-watch-s", type=float, default=15.0, help="seconds to watch after stop")
-    parser.add_argument("--control-s", type=float, default=20.0, help="seconds to watch the 0xA1 control")
-    parser.add_argument("--baseline-s", type=float, default=10.0, help="seconds of baseline listening")
-    parser.add_argument("--no-stimulus", action="store_true", help="skip the wave/tap phase (unattended)")
-    parser.add_argument("--skip-control", action="store_true", help="skip the 0xA1 control phase")
+    parser.add_argument(
+        "--duration", type=int, default=60, help="stream duration in the start frame"
+    )
+    parser.add_argument(
+        "--stream-s", type=float, default=30.0, help="seconds to watch after start"
+    )
+    parser.add_argument(
+        "--stop-watch-s", type=float, default=15.0, help="seconds to watch after stop"
+    )
+    parser.add_argument(
+        "--control-s",
+        type=float,
+        default=20.0,
+        help="seconds to watch the 0xA1 control",
+    )
+    parser.add_argument(
+        "--baseline-s", type=float, default=10.0, help="seconds of baseline listening"
+    )
+    parser.add_argument(
+        "--no-stimulus",
+        action="store_true",
+        help="skip the wave/tap phase (unattended)",
+    )
+    parser.add_argument(
+        "--skip-control", action="store_true", help="skip the 0xA1 control phase"
+    )
     parser.add_argument(
         "--capture",
         default="testdata/r10-stream-probe.jsonl",

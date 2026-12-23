@@ -139,9 +139,7 @@ def test_rejects_other_packets() -> None:
     assert motion.parse_realtime_accel_packet(bytearray([0x69, 0x0D, 0x00])) is None
 
 
-@pytest.mark.parametrize(
-    "name", ["R08_5703", "R8_5703", "R09_5703"]
-)
+@pytest.mark.parametrize("name", ["R08_5703", "R8_5703", "R09_5703"])
 def test_gate_on(name: str) -> None:
     assert supports_realtime_motion_stream(name)
 
