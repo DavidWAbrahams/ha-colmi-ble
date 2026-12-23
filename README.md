@@ -116,14 +116,14 @@ In the stock firmware, these messages are sent once per second. You can easily f
 from your browser that increases an R02 to 4 messages per second. See [R02_3.00.06_FasterRawValuesMOD.bin](https://github.com/atc1441/ATC_RF03_Ring/blob/main/R02_3.00.06_FasterRawValuesMOD.bin) which can be flashed using [ATC RF03 Ring OTA Flasher](https://atc1441.github.io/ATC_RF03_Writer.html). Then you may adjust this integration's "motion_sensor_update_s" setting to a lower value, like 0.25s, understanding that it will create a lot of data in your Home Assistant database.
 
 You may wish to exclude this data from your home assistant database, to reduce write wear. In your config.yanl that looks like
-'''
+```yaml
 recorder:
   exclude:
     entity_globs:
       - sensor.*_acceleration
       - sensor.*_acceleration_?
       - sensor.*_vertical_angle
-'''
+```
 
 ## Vertical angle
 
