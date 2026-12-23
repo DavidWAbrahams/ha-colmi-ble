@@ -96,9 +96,9 @@ five sensors:
 
 | Sensor                         | Value                             | units   | relative to |
 | ------------------------------ | --------------------------------- | ------- | ----------- |
-| `sensor.<ring>_acceleration_x` | X axis, in units of `g`           | `g`     | the ring    |
-| `sensor.<ring>_acceleration_y` | Y axis, in units of `g`           | `g`     | the ring    |
-| `sensor.<ring>_acceleration_z` | Z axis, in units of `g`           | `g`     | the ring    |
+| `sensor.<ring>_acceleration_x` | X axis                            | `g`     | the ring    |
+| `sensor.<ring>_acceleration_y` | Y axis                            | `g`     | the ring    |
+| `sensor.<ring>_acceleration_z` | Z axis                            | `g`     | the ring    |
 | `sensor.<ring>_acceleration`   | `sqrt(x^2 + y^2 + z^2)` in `g`    | `g`     | the ring    |
 | `sensor.<ring>_vertical_angle` | 0° (horizontal) to 90° (vertical) | degrees | the floor   |
 
