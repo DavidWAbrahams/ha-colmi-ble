@@ -30,7 +30,6 @@
                     "proximity_samples_n": "Seen by: how many recent advertisements to remember when voting on which proxy is closest",
                     "proximity_top_k": "Seen by: how many of the strongest of those advertisements get a vote (the proxy with the most votes is credited)",
                     "proximity_vote_margin": "Seen by: how many more votes a neighboring proxy needs than the current one before the ring moves to it (higher = stickier)",
-                    "proximity_min_rssi": "Seen by: weakest signal (dBm) that still counts; a ring heard only fainter than this reports no room (default ~20 m)",
                     "auto_assign_area": "Automatically assign the ring's device to the Area of the nearest Bluetooth proxy; turn off to set the ring's Area manually",
                     "gesture_hold_still_s": "Hold still gesture: hold still for this many seconds",
                     "gesture_hold_flip_s": "Hand flip gesture: hold still this many seconds before and after flipping hand 180°",

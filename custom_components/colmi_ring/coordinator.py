@@ -28,7 +28,6 @@ from .const import (
     CONF_DEVICE_FAMILY,
     CONF_HR_STALE_POLLS,
     CONF_POLL_MAX_INTERVAL,
-    CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
@@ -40,9 +39,9 @@ from .const import (
     LOGGER,
     PROXIMITY_CHALLENGE_MAX_AGE_S,
     PROXIMITY_MAX_AGE_S,
+    PROXIMITY_MIN_RSSI_DB,
     PROXIMITY_RSSI_CEIL_DB,
     PROXIMITY_RSSI_FLOOR_DB,
-    clamp_proximity_min_rssi,
     clamp_proximity_samples_n,
     clamp_proximity_top_k,
     clamp_proximity_vote_margin,
@@ -390,7 +389,7 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         noise, unable to move the ring to another room. When the pool is
         empty (nothing heard within the age limit) the current credit is
         retained; presence is the Last Seen sensor's job, not this one's.
-        Samples measured below the configured signal floor never join the
+        Samples measured below the signal floor never join the
         vote, and a pool where nothing clears it yields no credit (None):
         the room is genuinely unknown, not whichever proxy least-badly heard
         a ring that is really at the neighbor's house.
@@ -409,7 +408,6 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         vote_margin = clamp_proximity_vote_margin(
             options.get(CONF_PROXIMITY_VOTE_MARGIN)
         )
-        min_rssi = clamp_proximity_min_rssi(options.get(CONF_PROXIMITY_MIN_RSSI))
 
         # Prune from the left (chronological): expired samples first, then
         # over-capacity ones, so the pool is both bounded and fresh.
@@ -428,7 +426,9 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         # go unknown rather than crowning the least-bad proxy. Unmeasured
         # sightings (None) stay eligible: they never outrank a measured one,
         # and dropping them would blind the vote where a proxy reports no RSSI.
-        eligible = [s for s in pool if s.signal is None or s.signal >= min_rssi]
+        eligible = [
+            s for s in pool if s.signal is None or s.signal >= PROXIMITY_MIN_RSSI_DB
+        ]
         if not eligible:
             return None, None
 

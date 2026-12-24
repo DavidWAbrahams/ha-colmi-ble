@@ -26,17 +26,13 @@ from custom_components.colmi_ring import coordinator as coordinator_module
 from custom_components.colmi_ring import proximity, proximity_repairs
 from custom_components.colmi_ring.const import (
     CONF_AUTO_ASSIGN_AREA,
-    CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
-    DEFAULT_PROXIMITY_MIN_RSSI,
     DOMAIN,
     PROXIMITY_CHALLENGE_MAX_AGE_S,
-    PROXIMITY_MIN_RSSI_MAX,
-    PROXIMITY_MIN_RSSI_MIN,
+    PROXIMITY_MIN_RSSI_DB,
     PROXY_WITHOUT_AREA_ISSUE_ID,
-    clamp_proximity_min_rssi,
 )
 from custom_components.colmi_ring.coordinator import (
     ColmiRingDataUpdateCoordinator,
@@ -125,7 +121,7 @@ class TestSignalFloor:
         # Every sample of the only hearing proxy is below the floor: the vote
         # reports no credit instead of crowning the least-bad proxy.
         now = time.monotonic()
-        sightings = _pool("Neighbor", 6, now=now, signal=-100)
+        sightings = _pool("Neighbor", 6, now=now, signal=-115)
         coord = _make_coordinator(sightings, last_seen_source=None)
         winner, score = coord._async_credit_proxy(now)
         assert winner is None
@@ -134,7 +130,7 @@ class TestSignalFloor:
     def test_over_floor_proxy_still_wins(self):
         # Same pool one dB stronger than the floor: normal plurality resumes.
         now = time.monotonic()
-        sightings = _pool("Kitchen", 6, now=now, signal=DEFAULT_PROXIMITY_MIN_RSSI)
+        sightings = _pool("Kitchen", 6, now=now, signal=PROXIMITY_MIN_RSSI_DB)
         coord = _make_coordinator(sightings, last_seen_source=None)
         winner, _ = coord._async_credit_proxy(now)
         assert winner == "Kitchen"
@@ -143,7 +139,7 @@ class TestSignalFloor:
         # Neighbor holds K slots but all sub-floor; the distant-but-honest
         # proxy with one above-floor sighting gets the credit.
         now = time.monotonic()
-        sightings = _pool("Neighbor", 6, now=now, signal=-100)
+        sightings = _pool("Neighbor", 6, now=now, signal=-115)
         sightings += _pool("Kitchen", 1, now=now, signal=-70)
         coord = _make_coordinator(
             sightings,
@@ -151,7 +147,6 @@ class TestSignalFloor:
                 CONF_PROXIMITY_SAMPLES_N: 45,
                 CONF_PROXIMITY_TOP_K: 3,
                 CONF_PROXIMITY_VOTE_MARGIN: 0,
-                CONF_PROXIMITY_MIN_RSSI: -90,
             },
             last_seen_source=None,
         )
@@ -167,13 +162,6 @@ class TestSignalFloor:
         coord = _make_coordinator(sightings, last_seen_source=None)
         winner, _ = coord._async_credit_proxy(now)
         assert winner == "Silent"
-
-    def test_option_clamps_and_falls_back(self):
-        assert clamp_proximity_min_rssi(None) == DEFAULT_PROXIMITY_MIN_RSSI
-        assert clamp_proximity_min_rssi("garbage") == DEFAULT_PROXIMITY_MIN_RSSI
-        assert clamp_proximity_min_rssi(-200) == PROXIMITY_MIN_RSSI_MIN
-        assert clamp_proximity_min_rssi(0) == PROXIMITY_MIN_RSSI_MAX
-        assert clamp_proximity_min_rssi(-85) == -85
 
     def test_incumbent_coasts_on_stale_evidence(self):
         # The incumbent is exempt: even the freshest sighting in the pool
