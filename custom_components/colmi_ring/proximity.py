@@ -27,6 +27,8 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import floor_registry as fr
 
+from .const import DOMAIN, LOGGER
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
@@ -144,3 +146,60 @@ def resolve_proxy_area(hass: HomeAssistant, source: str) -> ProxyArea | None:
                 floor_level=floor.level,
             )
     return result
+
+
+def async_assign_ring_area(
+    hass: HomeAssistant, entry_id: str, area_id: str | None
+) -> bool:
+    """
+    Assign the ring's own device entry to ``area_id`` in the device registry.
+
+    The write half of :func:`resolve_proxy_area`: the coordinator resolves
+    the credited proxy's area (the read) and then asks here to make the
+    *ring's* device entry live in that same area, so the ring follows the
+    user around - its device page, area-filtered dashboards and
+    area-based automations all see the room the nearest proxy stands for,
+    not just the Area sensor.
+
+    Only ever *sets* an area, never clears one: ``None`` (no credit yet,
+    an unregistered proxy, or a proxy with no area of its own) is a no-op,
+    so a handover to an area-less proxy - or a quiet ring - leaves the
+    last known area in place rather than blanking it, mirroring the
+    sticky ``area_last_seen`` behaviour. And a call naming the area the
+    device already sits in is a no-op: :func:`async_update_device` fires
+    ``EVENT_DEVICE_REGISTRY_UPDATED``, which the coordinator listens to
+    and re-resolves from, so without the dedupe every registry event
+    would re-trigger an assignment (and a second event) forever.
+
+    Returns True when the registry entry actually changed. Like the
+    read walk, this never raises: the registry may be unreachable during
+    setup races, and the seen path must not fail because a location
+    could not be written. Runs synchronously on the event loop, matching
+    ``DeviceRegistry.async_update_device`` (a ``@callback``, not a
+    coroutine).
+    """
+    if not area_id:
+        return False
+    try:
+        registry = dr.async_get(hass)
+        if registry is None:
+            return False
+        # The ring's entry is this integration's own, keyed exactly as
+        # ColmiRingEntity registers it: (DOMAIN, entry_id). The
+        # per-entry identifier lookup (as in ring_identity) is the
+        # supported replacement for the deprecated async_get_device.
+        device = registry.async_get_device_by_identifier((DOMAIN, entry_id), entry_id)
+        if device is None or device.area_id == area_id:
+            return False
+        registry.async_update_device(device_id=device.id, area_id=area_id)
+    except (TypeError, AttributeError, KeyError):
+        LOGGER.debug(
+            "Colmi ring: could not assign ring device to area %s",
+            area_id,
+            exc_info=True,
+        )
+        return False
+    LOGGER.debug(
+        "Colmi ring: assigned ring device (entry %s) to area %s", entry_id, area_id
+    )
+    return True

@@ -619,9 +619,13 @@ class ColmiRingAreaSensor(ColmiRingSeenSensorBase):
     This is the Home Assistant-native answer to "what room is the ring in":
     the user assigns each bluetooth proxy to an Area once in HA's own UI, and
     the ring inherits that Area through the proxy the proximity vote credits.
-    The state is the Area's name; the Area's ``area_id`` (and the floor id,
-    when the area belongs to one) are exposed as attributes so automations and
-    templates key on the stable id rather than the display name.
+    The coordinator assigns the ring's own device entry to the same Area
+    (see ``proximity.async_assign_ring_area``), so the device page and
+    area-filtered dashboards follow too; this sensor is the readable
+    mirror of that assignment. The state is the Area's name; the Area's
+    ``area_id`` (and the floor id, when the area belongs to one) are exposed
+    as attributes so automations and templates key on the stable id rather
+    than the display name.
 
     Deliberately a plain text sensor rather than ``SensorDeviceClass.ENUM``:
     the set of areas is dynamic (the user can add rooms at any time) and

@@ -23,6 +23,7 @@ from .api import (
 from .colmi_codec import battery, date_utils, notifications
 from .colmi_codec.hr_settings import HeartRateLogSettings
 from .const import (
+    CONF_AUTO_ASSIGN_AREA,
     CONF_BACKFILL_ON_RECONNECT,
     CONF_DEVICE_FAMILY,
     CONF_HR_STALE_POLLS,
@@ -32,6 +33,7 @@ from .const import (
     CONF_PROXIMITY_TOP_K,
     CONF_PROXIMITY_VOTE_MARGIN,
     CONF_YCBT_MONITOR_INTERVAL,
+    DEFAULT_AUTO_ASSIGN_AREA,
     DEFAULT_POLL_MAX_INTERVAL,
     DEFAULT_YCBT_MONITOR_INTERVAL,
     FAMILY_YCBT,
@@ -49,7 +51,7 @@ from .const import (
 
 # Runtime imports (not under TYPE_CHECKING): proximity/proximity_repairs only
 # reference the coordinator under TYPE_CHECKING, so there is no real cycle.
-from .proximity import resolve_proxy_area
+from .proximity import async_assign_ring_area, resolve_proxy_area
 from .proximity_repairs import async_check_proxies_without_area
 
 if TYPE_CHECKING:
@@ -167,10 +169,18 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         self.last_seen_rssi: int | None = None
         # The Area (and floor) of the proxy currently credited, resolved from
         # the device/area registries when the credit is decided. Drives the
-        # Area, Floor and device_tracker entities. Re-resolved on every credit
-        # change and on a registry-change listener (an area rename or a proxy
-        # being assigned a room takes effect without waiting for the ring).
+        # Area, Floor and device_tracker entities, and (via
+        # _async_assign_ring_area) the ring's own device-registry area.
+        # Re-resolved on every credit change and on a registry-change
+        # listener (an area rename or a proxy being assigned a room takes
+        # effect without waiting for the ring).
         self.last_seen_area: ProxyArea | None = None
+        # Re-entrancy guard for _async_assign_ring_area: assigning the
+        # ring's area fires EVENT_DEVICE_REGISTRY_UPDATED, whose listener
+        # re-runs _async_resolve_area; the guard keeps that nested pass
+        # from re-entering the write (the equality dedupe in
+        # proximity.async_assign_ring_area is the backstop).
+        self._ring_area_assigning = False
         # Last non-empty area name the ring was credited with, kept so the
         # Area Last Seen sensor survives a handover to an area-less proxy and
         # is restored from the recorder after a restart.
@@ -273,10 +283,58 @@ class ColmiRingDataUpdateCoordinator(DataUpdateCoordinator):
         if area is not None and area.name:
             self.area_last_seen = area.name
 
+        # Make the ring itself live where the credited proxy stands, not
+        # just the Area sensor (when auto_assign_area is enabled). Runs
+        # alongside every re-resolution (credit
+        # change or registry edit), so assigning a proxy a room moves a
+        # ring the proxy is already hearing, and a handover moves it to
+        # the new room. A resolved area_id of None (no credit, unknown or
+        # area-less proxy) leaves the device's current area untouched.
+        self._async_assign_ring_area(area.area_id if area is not None else None)
+
         # Cheap, deduped, and only meaningful once we know the proxies, so it
         # runs alongside every area re-resolution (credit change or registry
         # edit) rather than on a timer.
         async_check_proxies_without_area(self.hass, self)
+
+    @callback
+    def _async_assign_ring_area(self, area_id: str | None) -> None:
+        """
+        Assign the ring's device entry to ``area_id`` (see proximity).
+
+        Best-effort and never raises into the seen path: this runs from
+        the advertisement callback, so a registry hiccup must not lose
+        the sighting. The ``_ring_area_assigning`` guard stops the
+        EVENT_DEVICE_REGISTRY_UPDATED fired by our own write from
+        re-entering here via _async_on_registry_change.
+
+        Suppressed entirely when the ``auto_assign_area`` option is off:
+        the Area/Floor sensors keep reporting the credited proxy's room,
+        but the device entry is left alone so a manual Area assignment
+        on the device page is never overwritten. Read live on every
+        re-resolution (like the proximity tunables), so toggling it in
+        the options flow takes effect on the next sighting without
+        waiting for a reload.
+        """
+        if not area_id or getattr(self, "_ring_area_assigning", False):
+            return
+        entry = getattr(self, "config_entry", None)
+        if entry is None:
+            return
+        options = getattr(entry, "options", None) or {}
+        if not bool(options.get(CONF_AUTO_ASSIGN_AREA, DEFAULT_AUTO_ASSIGN_AREA)):
+            return
+        self._ring_area_assigning = True
+        try:
+            async_assign_ring_area(self.hass, entry.entry_id, area_id)
+        except Exception:  # noqa: BLE001
+            LOGGER.debug(
+                "Colmi ring: assigning ring device to area %s failed",
+                area_id,
+                exc_info=True,
+            )
+        finally:
+            self._ring_area_assigning = False
 
     @callback
     def async_start_area_tracking(self) -> None:

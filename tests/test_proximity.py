@@ -25,6 +25,7 @@ import pytest
 from custom_components.colmi_ring import coordinator as coordinator_module
 from custom_components.colmi_ring import proximity, proximity_repairs
 from custom_components.colmi_ring.const import (
+    CONF_AUTO_ASSIGN_AREA,
     CONF_PROXIMITY_MIN_RSSI,
     CONF_PROXIMITY_SAMPLES_N,
     CONF_PROXIMITY_TOP_K,
@@ -319,6 +320,159 @@ def test_resolve_proxy_area_registered_but_arealess(monkeypatch):
 def test_resolve_proxy_area_unknown_proxy(monkeypatch):
     monkeypatch.setattr(proximity, "find_proxy_device", lambda hass, src: None)
     assert proximity.resolve_proxy_area(None, "AA:BB") is None
+
+
+# ---------------------------------------------------------------------------
+# Assigning the ring's own device entry to the credited proxy's Area.
+# ---------------------------------------------------------------------------
+
+
+class _FakeRingDevice:
+    def __init__(self, area_id=None):
+        self.id = "ring-device"
+        self.area_id = area_id
+
+
+class _FakeDeviceRegistry:
+    def __init__(self, device):
+        self.device = device
+        self.updates: list[dict] = []
+
+    def async_get_device_by_identifier(self, identifier, identifier_id):
+        assert identifier == (DOMAIN, "entry-1")
+        assert identifier_id == "entry-1"
+        return self.device
+
+    def async_update_device(self, *, device_id, area_id):
+        assert device_id == self.device.id
+        self.updates.append({"device_id": device_id, "area_id": area_id})
+        self.device.area_id = area_id
+
+
+def test_assign_ring_area_moves_device_to_proxy_area(monkeypatch):
+    registry = _FakeDeviceRegistry(_FakeRingDevice(area_id=None))
+    monkeypatch.setattr(proximity.dr, "async_get", lambda hass: registry)
+    assert proximity.async_assign_ring_area(None, "entry-1", "kitchen") is True
+    assert registry.updates == [{"device_id": "ring-device", "area_id": "kitchen"}]
+    assert registry.device.area_id == "kitchen"
+
+
+def test_assign_ring_area_is_noop_when_already_there(monkeypatch):
+    # The dedupe that stops our own EVENT_DEVICE_REGISTRY_UPDATED from
+    # re-triggering an assignment forever.
+    registry = _FakeDeviceRegistry(_FakeRingDevice(area_id="kitchen"))
+    monkeypatch.setattr(proximity.dr, "async_get", lambda hass: registry)
+    assert proximity.async_assign_ring_area(None, "entry-1", "kitchen") is False
+    assert registry.updates == []
+
+
+def test_assign_ring_area_never_clears(monkeypatch):
+    registry = _FakeDeviceRegistry(_FakeRingDevice(area_id="kitchen"))
+    monkeypatch.setattr(proximity.dr, "async_get", lambda hass: registry)
+    assert proximity.async_assign_ring_area(None, "entry-1", None) is False
+    assert proximity.async_assign_ring_area(None, "entry-1", "") is False
+    assert registry.updates == []
+    assert registry.device.area_id == "kitchen"
+
+
+def test_assign_ring_area_unknown_device_or_registry(monkeypatch):
+    monkeypatch.setattr(
+        proximity.dr,
+        "async_get",
+        lambda hass: _FakeDeviceRegistry(None),
+    )
+    assert proximity.async_assign_ring_area(None, "entry-1", "kitchen") is False
+    monkeypatch.setattr(proximity.dr, "async_get", lambda hass: None)
+    assert proximity.async_assign_ring_area(None, "entry-1", "kitchen") is False
+
+
+def test_assign_ring_area_swallows_registry_errors(monkeypatch):
+    def boom(hass):
+        raise AttributeError("registry gone")
+
+    monkeypatch.setattr(proximity.dr, "async_get", boom)
+    assert proximity.async_assign_ring_area(None, "entry-1", "kitchen") is False
+
+
+def test_resolve_area_assigns_ring_device(monkeypatch):
+    # _async_resolve_area now writes the ring's device area, not just the
+    # sensor state: a Kitchen credit moves the device, an area-less one
+    # leaves it where it was.
+    assigned: list[tuple] = []
+    monkeypatch.setattr(
+        coordinator_module,
+        "async_assign_ring_area",
+        lambda hass, entry_id, area_id: assigned.append((entry_id, area_id)),
+    )
+    monkeypatch.setattr(
+        coordinator_module, "async_check_proxies_without_area", lambda hass, c: None
+    )
+    coord = _make_area_coord("AA")
+    coord.config_entry = SimpleNamespace(entry_id="entry-1")
+    monkeypatch.setattr(
+        coordinator_module,
+        "resolve_proxy_area",
+        lambda hass, src: ProxyArea(
+            source="AA", name="Kitchen", area_id="kitchen", icon=None
+        ),
+    )
+    coord._async_resolve_area()
+    assert assigned == [("entry-1", "kitchen")]
+
+    assigned.clear()
+    monkeypatch.setattr(
+        coordinator_module,
+        "resolve_proxy_area",
+        lambda hass, src: ProxyArea(source="BB", name=None, area_id=None, icon=None),
+    )
+    coord._async_resolve_area()
+    # Area-less: the coordinator short-circuits before any registry write,
+    # so the device keeps its last area.
+    assert assigned == []
+
+
+def test_assign_ring_area_guard_blocks_reentry(monkeypatch):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        coordinator_module,
+        "async_assign_ring_area",
+        lambda hass, entry_id, area_id: calls.append(1),
+    )
+    coord = _make_area_coord("AA")
+    coord.config_entry = SimpleNamespace(entry_id="entry-1")
+    coord._ring_area_assigning = True  # nested pass from our own write
+    coord._async_assign_ring_area("kitchen")
+    assert calls == []
+    coord._ring_area_assigning = False
+    coord._async_assign_ring_area("kitchen")
+    assert calls == [1]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected_calls"),
+    [
+        # Disabled: the device entry is left alone so a manual Area
+        # assignment stands; the Area sensor still resolves (tested above).
+        ({CONF_AUTO_ASSIGN_AREA: False}, []),
+        # Explicitly on, and absent entirely (pre-option entries), both
+        # keep the default-on behaviour.
+        ({CONF_AUTO_ASSIGN_AREA: True}, [1]),
+        ({}, [1]),
+    ],
+)
+def test_assign_ring_area_respects_auto_assign_option(
+    monkeypatch, options, expected_calls
+):
+    calls: list[int] = []
+    monkeypatch.setattr(
+        coordinator_module,
+        "async_assign_ring_area",
+        lambda hass, entry_id, area_id: calls.append(1),
+    )
+    coord = _make_area_coord("AA")
+    coord.config_entry = SimpleNamespace(entry_id="entry-1", options=options)
+    coord._async_assign_ring_area("kitchen")
+    assert calls == expected_calls
 
 
 # ---------------------------------------------------------------------------

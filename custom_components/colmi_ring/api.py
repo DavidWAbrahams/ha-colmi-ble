@@ -651,6 +651,14 @@ class _RingConnection:
         # leak between users of the same link (see begin_transaction).
         self._handlers: dict[int, Callable[[bytearray], Any]] = {}
         self._queues: dict[int, asyncio.Queue] = {}
+        # When each command byte's parsed result was enqueued by ``_handle_tx``
+        # (monotonic). A waiter that finds its reply already queued cannot tell
+        # from the collection time when the ring actually sent it; this stamp
+        # is what lets ``pipeline_commands`` measure true per-command arrival
+        # latencies and distinguish a ring that batches replies from one that
+        # answers serially. For multi-packet logs the stamp is the completion
+        # packet's arrival (the parser returns None until the log is whole).
+        self._queue_arrived_at: dict[int, float] = {}
         # The big-data channel (de5bf72a/729) carries the per-day histories the
         # 16-byte command frame cannot fit (skin temperature, sleep, SpO2). Its
         # ``bc <type> ...`` frames arrive fragmented across notifications on the
@@ -1366,6 +1374,9 @@ class _RingConnection:
             return
         result = handler(packet)
         if result is not None:
+            # Stamp before enqueueing: a waiter may collect the result in the
+            # same loop turn, and the stamp must still say when it arrived.
+            self._queue_arrived_at[cmd] = time.monotonic()
             self._queues[cmd].put_nowait(result)
 
     def _log_unhandled_packet(self, cmd: int, packet: bytearray) -> None:
@@ -1531,29 +1542,117 @@ class _RingConnection:
         gives selected commands (the capability bitmap, which some firmware
         never answers) a tighter budget so they cannot eat the batch.
         """
-        sent_at = time.monotonic()
-        for req_packet, _cmd in requests:
+        # Per-command send stamps: the burst is supposed to be (near-)instant,
+        # so the latencies below are measured from each command's own send,
+        # not just from the first one, to catch a ring that paces accepts.
+        burst_start = time.monotonic()
+        sent_at: dict[int, float] = {}
+        for req_packet, cmd in requests:
+            sent_at[cmd] = time.monotonic()
             await self._send(req_packet)
-        deadline = sent_at + REPLY_TIMEOUT
+        burst_end = time.monotonic()
+        deadline = burst_start + REPLY_TIMEOUT
+        rx_before = self._rx_count
+        LOGGER.debug(
+            "Colmi ring %s pipeline burst (purpose=%s): sent %d command(s) "
+            "%s in %.3fs; collecting against one shared %.0fs deadline",
+            self._address,
+            self.purpose,
+            len(requests),
+            ", ".join(f"0x{cmd:02X}" for _packet, cmd in requests),
+            burst_end - burst_start,
+            REPLY_TIMEOUT,
+        )
         results: dict[int, Any] = {}
+        arrivals: dict[int, float] = {}
         dropped = asyncio.ensure_future(self.dead.wait())
         try:
             for _packet, cmd in requests:
                 if dropped.done():
+                    LOGGER.debug(
+                        "Colmi ring %s pipeline aborted: link dropped before "
+                        "collecting 0x%02X (purpose=%s)",
+                        self._address,
+                        cmd,
+                        self.purpose,
+                    )
                     break
+                collect_start = time.monotonic()
                 cap = deadline
-                if short_reply and cmd in short_reply:
-                    cap = min(cap, time.monotonic() + short_reply[cmd])
-                remaining = max(cap - time.monotonic(), 0.05)
+                short = short_reply.get(cmd) if short_reply else None
+                if short is not None:
+                    cap = min(cap, collect_start + short)
+                remaining = max(cap - collect_start, 0.05)
                 waiter = asyncio.ensure_future(self._queues[cmd].get())
                 done, _ = await asyncio.wait({waiter, dropped}, timeout=remaining)
-                if waiter in done:
+                if waiter in done and not waiter.cancelled():
+                    # True arrival, not collection time: the reply may have
+                    # landed while we were still waiting on an earlier command.
+                    arrived_at = self._queue_arrived_at.get(cmd, time.monotonic())
+                    arrivals[cmd] = arrived_at
                     results[cmd] = waiter.result()
+                    LOGGER.debug(
+                        "Colmi ring %s pipeline 0x%02X answered: %.2fs after "
+                        "its send, %.2fs after burst start%s (purpose=%s)",
+                        self._address,
+                        cmd,
+                        arrived_at - sent_at[cmd],
+                        arrived_at - burst_start,
+                        " (already queued on collection)"
+                        if arrived_at < collect_start
+                        else "",
+                        self.purpose,
+                    )
+                else:
+                    LOGGER.debug(
+                        "Colmi ring %s pipeline 0x%02X no reply: waited %.2fs, "
+                        "%.2fs since its send%s; %d frame(s) arrived during "
+                        "the burst window (purpose=%s)",
+                        self._address,
+                        cmd,
+                        remaining,
+                        time.monotonic() - sent_at[cmd],
+                        f" (short_reply cap {short:.1f}s)" if short is not None else "",
+                        self._rx_count - rx_before,
+                        self.purpose,
+                    )
                 if not waiter.done():
                     waiter.cancel()
         finally:
             if not dropped.done():
                 dropped.cancel()
+        total = time.monotonic() - burst_start
+        if arrivals:
+            spread = max(arrivals.values()) - min(arrivals.values())
+            LOGGER.debug(
+                "Colmi ring %s pipeline summary (purpose=%s): %d/%d answered "
+                "in %.2fs total; arrivals 0x%s..0x%s spread %.2fs "
+                "(latencies since own send: %s). Arrivals clustered into a "
+                "spread well under REPLY_TIMEOUT mean the ring batches "
+                "replies to a burst; a spread comparable to one reply "
+                "latency per command means it answers serially.",
+                self._address,
+                self.purpose,
+                len(results),
+                len(requests),
+                total,
+                f"{min(arrivals, key=arrivals.get):02X}",
+                f"{max(arrivals, key=arrivals.get):02X}",
+                spread,
+                ", ".join(
+                    f"0x{cmd:02X}={arrivals[cmd] - sent_at[cmd]:.2f}s"
+                    for cmd in arrivals
+                ),
+            )
+        else:
+            LOGGER.debug(
+                "Colmi ring %s pipeline summary (purpose=%s): 0/%d answered "
+                "in %.2fs total",
+                self._address,
+                self.purpose,
+                len(requests),
+                total,
+            )
         return results
 
     async def get_battery(self) -> battery.BatteryInfo:

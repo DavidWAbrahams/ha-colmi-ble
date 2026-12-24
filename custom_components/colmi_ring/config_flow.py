@@ -19,6 +19,7 @@ from .api import (
     ColmiRingApiClientError,
 )
 from .const import (
+    CONF_AUTO_ASSIGN_AREA,
     CONF_DEVICE_FAMILY,
     CONF_ENABLE_R10_MOTION_STREAM,
     CONF_GESTURE_HOLD_CHOP_S,
@@ -42,6 +43,7 @@ from .const import (
     CONF_VERTICAL_FLAT_DEG,
     CONF_VERTICAL_UPRIGHT_DEG,
     CONF_WAVE_TIMEOUT,
+    DEFAULT_AUTO_ASSIGN_AREA,
     DEFAULT_GESTURE_HOLD_CHOP_S,
     DEFAULT_GESTURE_HOLD_FLIP_S,
     DEFAULT_GESTURE_HOLD_RAISED_S,
@@ -423,6 +425,15 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
                             mode=selector.NumberSelectorMode.BOX,
                         )
                     ),
+                    # Write the credited proxy's Area onto the ring's own
+                    # device entry (see proximity.async_assign_ring_area).
+                    # Off leaves a manual device-page Area assignment alone.
+                    probatio.Optional(
+                        CONF_AUTO_ASSIGN_AREA,
+                        default=self.config_entry.options.get(
+                            CONF_AUTO_ASSIGN_AREA, DEFAULT_AUTO_ASSIGN_AREA
+                        ),
+                    ): selector.BooleanSelector(),
                     probatio.Optional(
                         CONF_GESTURE_HOLD_STILL_S,
                         default=self.config_entry.options.get(

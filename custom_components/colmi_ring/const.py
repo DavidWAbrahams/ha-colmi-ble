@@ -242,6 +242,14 @@ LEGACY_TRIGGERS_LEARN_MORE_URL = (
 # report the proxy's name, so room presence degrades to "which radio heard it".
 PROXY_WITHOUT_AREA_ISSUE_ID = "proxy_without_area"
 
+# Whether the coordinator writes the credited proxy's Area onto the ring's
+# own device-registry entry (see proximity.async_assign_ring_area), so the
+# ring follows the user around. On by default; off leaves the Area/Floor
+# sensors working as before but lets a manual device-page Area assignment
+# stand instead of being overwritten on the next credit change.
+CONF_AUTO_ASSIGN_AREA = "auto_assign_area"
+DEFAULT_AUTO_ASSIGN_AREA = True
+
 # The two sessions refuse each other with these (see MotionManager): RAW mode
 # takes the accelerometer for itself and silences the ring's camera-gesture
 # reports, so the modes cannot run at once even though they now share one link.
