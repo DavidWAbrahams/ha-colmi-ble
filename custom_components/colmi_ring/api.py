@@ -1623,7 +1623,9 @@ class _RingConnection:
                 dropped.cancel()
         total = time.monotonic() - burst_start
         if arrivals:
-            spread = max(arrivals.values()) - min(arrivals.values())
+            first_cmd = min(arrivals, key=lambda c: arrivals[c])
+            last_cmd = max(arrivals, key=lambda c: arrivals[c])
+            spread = arrivals[last_cmd] - arrivals[first_cmd]
             LOGGER.debug(
                 "Colmi ring %s pipeline summary (purpose=%s): %d/%d answered "
                 "in %.2fs total; arrivals 0x%s..0x%s spread %.2fs "
@@ -1636,8 +1638,8 @@ class _RingConnection:
                 len(results),
                 len(requests),
                 total,
-                f"{min(arrivals, key=arrivals.get):02X}",
-                f"{max(arrivals, key=arrivals.get):02X}",
+                f"{first_cmd:02X}",
+                f"{last_cmd:02X}",
                 spread,
                 ", ".join(
                     f"0x{cmd:02X}={arrivals[cmd] - sent_at[cmd]:.2f}s"
