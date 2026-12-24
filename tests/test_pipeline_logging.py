@@ -159,3 +159,29 @@ def test_collect_bigdata_times_out_when_only_wrong_type_arrives(monkeypatch):
     frames, elapsed = asyncio.run(_collect_only_wrong_type(monkeypatch))
     assert frames == []
     assert elapsed < 2.0
+
+
+# ---------------------------------------------------------------------------
+# start_touch_notify: a link dropped before the subscribe must not surface
+# as a bleak "refused ... Not connected" subscription failure
+# ---------------------------------------------------------------------------
+
+
+async def _start_notify_on_dead_link() -> str:
+    from custom_components.colmi_ring.api import ColmiRingApiClientCommunicationError
+
+    conn = _RingConnection.__new__(_RingConnection)
+    conn._address = "AA:BB:CC:DD:EE:FF"
+    conn.dead = asyncio.Event()
+    conn.dead.set()
+    conn._client = None
+    try:
+        await conn.start_touch_notify(object())  # type: ignore[arg-type]
+    except ColmiRingApiClientCommunicationError as err:
+        return str(err)
+    raise AssertionError("expected ColmiRingApiClientCommunicationError")
+
+
+def test_start_touch_notify_dead_link_reports_link_gone():
+    message = asyncio.run(_start_notify_on_dead_link())
+    assert "is gone before the touch report subscription" in message

@@ -243,6 +243,13 @@ TOUCH_ECHO_TIMEOUT_S = 5.0
 # read-back is the cheap proof that the mode actually landed.
 HID_SETTLE_S = 0.3
 HID_BOOT_RETRY_MAX = 2
+# How long to let a freshly opened link settle before the touch ritual's
+# first descriptor read. A link that has just been paged (or that the peer
+# drops within its first second, as R08s have been observed doing) can drop
+# between connect and the first HID read; the retry loop would catch it
+# anyway, but a brief settle lets the ring finish coming up so the scan
+# starts on a link that is more likely to survive it.
+TOUCH_CONNECT_SETTLE_S = 0.5
 # Command bytes whose inbound frames are explained traffic rather than an
 # unknown protocol, so ``_handle_tx`` names them at debug level rather than
 # WARNING. Two kinds qualify:
@@ -2339,7 +2346,17 @@ class _RingConnection:
         rejects this CCCD write before the handshake and accepts it after, so a
         session that subscribes first hears nothing in exactly the way a session
         on firmware without touch does.
+
+        Checks ``dead`` first so a link dropped between the handshake and this
+        subscribe reports as a link-gone communication error (which the retry
+        loop treats as a link problem) rather than as a bleak "refused ...
+        Not connected" subscription failure.
         """
+        if self.dead.is_set() or self._client is None:
+            raise ColmiRingApiClientCommunicationError(
+                f"Link to Colmi ring {self._address} is gone before the"
+                " touch report subscription"
+            )
         assert self._client is not None
         try:
             await self._client.start_notify(char, self._handle_tx)
@@ -5262,6 +5279,9 @@ class ColmiRingApiClient:
             # reads on attributes the UART exchange never touches, and one of
             # them is expected to fail on purpose. Holding the transaction lock
             # across them would queue polls behind a session-opening scan.
+            # Settle first: ``hold`` may have just opened this link, and a
+            # drop in the first second is the observed failure mode.
+            await asyncio.sleep(TOUCH_CONNECT_SETTLE_S)
             report_char = await conn.resolve_touch_report_char()
             session = TouchSession(conn, report_char)
             counts = _TouchCounts()
