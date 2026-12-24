@@ -97,3 +97,65 @@ def test_pipeline_logs_burst_arrivals_and_summary(caplog):
     assert "pipeline summary" in text
     assert "2/2 answered" in text
     assert "spread" in text
+
+
+# ---------------------------------------------------------------------------
+# _collect_bigdata: first-frame wait must be type-specific
+# ---------------------------------------------------------------------------
+
+
+def _fake_bigdata_conn() -> _RingConnection:
+    conn = _RingConnection.__new__(_RingConnection)
+    conn._address = "AA:BB:CC:DD:EE:FF"
+    conn._rx_count = 0
+    conn._last_rx_at = None
+    conn._last_rx_hex = ""
+    conn._bigdata_frames: list[tuple[int, bytes]] = []
+    conn._bigdata_event = asyncio.Event()
+    conn.dead = asyncio.Event()
+    return conn
+
+
+async def _collect_wrong_type_first(monkeypatch) -> tuple[list, float]:
+    monkeypatch.setattr(api_mod, "BIGDATA_FIRST_FRAME_S", 5.0)
+    monkeypatch.setattr(api_mod, "BIGDATA_DRAIN_S", 0.01)
+    conn = _fake_bigdata_conn()
+    # A sleep (0x27) frame lands first and fires the shared event; the
+    # temperature (0x25) frame we actually asked for follows 0.05s later.
+    conn._bigdata_frames.append((0x27, b"sleep"))
+    conn._bigdata_event.set()
+
+    async def _deliver() -> None:
+        await asyncio.sleep(0.05)
+        conn._bigdata_frames.append((0x25, b"temp"))
+        conn._bigdata_event.set()
+
+    task = asyncio.create_task(_deliver())
+    start = time.monotonic()
+    frames = await conn._collect_bigdata(0x25)
+    elapsed = time.monotonic() - start
+    await task
+    return frames, elapsed
+
+
+def test_collect_bigdata_waits_past_wrong_type_frame(monkeypatch):
+    frames, elapsed = asyncio.run(_collect_wrong_type_first(monkeypatch))
+    assert frames == [(0x25, b"temp")]
+    assert elapsed < 2.0
+
+
+async def _collect_only_wrong_type(monkeypatch) -> tuple[list, float]:
+    monkeypatch.setattr(api_mod, "BIGDATA_FIRST_FRAME_S", 0.2)
+    monkeypatch.setattr(api_mod, "BIGDATA_DRAIN_S", 0.01)
+    conn = _fake_bigdata_conn()
+    conn._bigdata_frames.append((0x27, b"sleep"))
+    conn._bigdata_event.set()
+    start = time.monotonic()
+    frames = await conn._collect_bigdata(0x25)
+    return frames, time.monotonic() - start
+
+
+def test_collect_bigdata_times_out_when_only_wrong_type_arrives(monkeypatch):
+    frames, elapsed = asyncio.run(_collect_only_wrong_type(monkeypatch))
+    assert frames == []
+    assert elapsed < 2.0

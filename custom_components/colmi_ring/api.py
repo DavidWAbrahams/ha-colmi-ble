@@ -1821,62 +1821,95 @@ class _RingConnection:
         return frames
 
     async def _collect_bigdata(self, want_type: int) -> list[tuple[int, bytes]]:
-        """Wait for the first reply frame, then a short drain of the rest."""
+        """Wait for the first reply frame *of the requested type*, then drain.
+
+        ``_bigdata_event`` fires on any CRC-valid frame, including one for a
+        different metric, so the wait re-checks ``_bigdata_frames`` after each
+        wake and keeps waiting (within the same first-frame budget) when the
+        frame that arrived was not the one requested. Ending the wait on a
+        wrong-type frame would discard the real reply still in flight.
+        """
         rx_before = self._rx_count
-        first = asyncio.ensure_future(self._bigdata_event.wait())
-        dropped = asyncio.ensure_future(self.dead.wait())
         got_first = False
-        try:
-            # FIRST_COMPLETED: ``dropped`` never completes on a live link,
-            # so the ALL_COMPLETED default burned the whole first-frame
-            # budget even when the first frame landed in <1s.
-            done, _ = await asyncio.wait(
-                {first, dropped},
-                timeout=BIGDATA_FIRST_FRAME_S,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+        deadline = time.monotonic() + BIGDATA_FIRST_FRAME_S
+        while not got_first:
+            if any(frame_type == want_type for frame_type, _ in self._bigdata_frames):
+                got_first = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Clear before waiting: a frame arriving between the check
+            # above and this clear is already in ``_bigdata_frames``,
+            # so the next loop iteration sees it without the event.
+            self._bigdata_event.clear()
+            first = asyncio.ensure_future(self._bigdata_event.wait())
+            dropped = asyncio.ensure_future(self.dead.wait())
+            try:
+                # FIRST_COMPLETED: ``dropped`` never completes on a live
+                # link, so the ALL_COMPLETED default burned the whole
+                # first-frame budget even when the first frame landed
+                # in <1s.
+                done, _ = await asyncio.wait(
+                    {first, dropped},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                for waiter in (first, dropped):
+                    if not waiter.done():
+                        waiter.cancel()
             if dropped in done:
                 raise ColmiRingApiClientCommunicationError(
                     f"Link to Colmi ring {self._address} dropped during"
                     f" big-data read 0x{want_type:02X}"
                 )
-            got_first = first in done
-            if not got_first:
-                # Same diagnostic treatment as the _command timeout: a silent
-                # first frame waits are how the temperature/sleep poll group
-                # burns its whole 6+1s budget, so make it visible. An empty
-                # answer here is legitimate (unsupported metric, monitoring
-                # off), so this stays a warning-level hint, not an error.
-                arrived = self._rx_count - rx_before
-                last_rx = (
-                    "none since link-up"
-                    if self._last_rx_at is None
-                    else f"{self._last_rx_hex} "
-                    f"({time.monotonic() - self._last_rx_at:.1f}s ago)"
+            if not any(
+                frame_type == want_type for frame_type, _ in self._bigdata_frames
+            ):
+                seen_types = sorted(
+                    {f"{frame_type:02X}" for frame_type, _ in self._bigdata_frames}
                 )
-                LOGGER.warning(
-                    "Colmi ring %s sent no big-data reply to request"
-                    " 0x%02X within %.0fs (frames arrived during wait=%d,"
-                    " total frames=%d, last frame=%s). Either the ring does"
-                    " not support this channel, the metric is disabled,"
-                    " or the ring is asleep.",
+                LOGGER.debug(
+                    "Colmi ring %s big-data read 0x%02X: frame(s) of "
+                    "type(s) %s arrived first; still waiting for 0x%02X",
                     self._address,
                     want_type,
-                    BIGDATA_FIRST_FRAME_S,
-                    arrived,
-                    self._rx_count,
-                    last_rx,
+                    seen_types,
+                    want_type,
                 )
-                # No frame at all: an unsupported metric, or monitoring off.
-                return []
-            # Let the tail of the burst arrive. Frames come back-to-back, so a
-            # short post-first drain collects a multi-day reply without
-            # stalling a single-frame one.
-            await asyncio.sleep(BIGDATA_DRAIN_S)
-        finally:
-            for waiter in (first, dropped):
-                if not waiter.done():
-                    waiter.cancel()
+        if not got_first:
+            # Same diagnostic treatment as the _command timeout: a silent
+            # first frame waits are how the temperature/sleep poll group
+            # burns its whole 6+1s budget, so make it visible. An empty
+            # answer here is legitimate (unsupported metric, monitoring
+            # off), so this stays a warning-level hint, not an error.
+            arrived = self._rx_count - rx_before
+            last_rx = (
+                "none since link-up"
+                if self._last_rx_at is None
+                else f"{self._last_rx_hex} "
+                f"({time.monotonic() - self._last_rx_at:.1f}s ago)"
+            )
+            LOGGER.warning(
+                "Colmi ring %s sent no big-data reply to request"
+                " 0x%02X within %.0fs (frames arrived during wait=%d,"
+                " total frames=%d, last frame=%s). Either the ring does"
+                " not support this channel, the metric is disabled,"
+                " or the ring is asleep.",
+                self._address,
+                want_type,
+                BIGDATA_FIRST_FRAME_S,
+                arrived,
+                self._rx_count,
+                last_rx,
+            )
+            # No frame at all: an unsupported metric, or monitoring off.
+            return []
+        # Let the tail of the burst arrive. Frames come back-to-back, so a
+        # short post-first drain collects a multi-day reply without
+        # stalling a single-frame one.
+        await asyncio.sleep(BIGDATA_DRAIN_S)
         # Only frames of the requested type, in arrival order.
         return [f for f in self._bigdata_frames if f[0] == want_type]
 
