@@ -1459,7 +1459,15 @@ class _RingConnection:
         reply = asyncio.ensure_future(self._queues[cmd].get())
         dropped = asyncio.ensure_future(self.dead.wait())
         try:
-            done, _ = await asyncio.wait({reply, dropped}, timeout=REPLY_TIMEOUT)
+            # FIRST_COMPLETED is essential: asyncio.wait defaults to
+            # ALL_COMPLETED, and ``dropped`` (dead.wait()) never completes on a
+            # live link, so without it every command burned the full
+            # REPLY_TIMEOUT even when the reply arrived in <1s.
+            done, _ = await asyncio.wait(
+                {reply, dropped},
+                timeout=REPLY_TIMEOUT,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
             if reply in done and not reply.cancelled():
                 # Slow-reply diagnosis: the R08+ family answers every poll
                 # command but sometimes ~9s per command, which the old 10s
@@ -1584,7 +1592,14 @@ class _RingConnection:
                     cap = min(cap, collect_start + short)
                 remaining = max(cap - collect_start, 0.05)
                 waiter = asyncio.ensure_future(self._queues[cmd].get())
-                done, _ = await asyncio.wait({waiter, dropped}, timeout=remaining)
+                # FIRST_COMPLETED: ``dropped`` never completes on a live
+                # link, so the ALL_COMPLETED default burned the whole
+                # shared deadline on the first command of every burst.
+                done, _ = await asyncio.wait(
+                    {waiter, dropped},
+                    timeout=remaining,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
                 if waiter in done and not waiter.cancelled():
                     # True arrival, not collection time: the reply may have
                     # landed while we were still waiting on an earlier command.
@@ -1812,8 +1827,13 @@ class _RingConnection:
         dropped = asyncio.ensure_future(self.dead.wait())
         got_first = False
         try:
+            # FIRST_COMPLETED: ``dropped`` never completes on a live link,
+            # so the ALL_COMPLETED default burned the whole first-frame
+            # budget even when the first frame landed in <1s.
             done, _ = await asyncio.wait(
-                {first, dropped}, timeout=BIGDATA_FIRST_FRAME_S
+                {first, dropped},
+                timeout=BIGDATA_FIRST_FRAME_S,
+                return_when=asyncio.FIRST_COMPLETED,
             )
             if dropped in done:
                 raise ColmiRingApiClientCommunicationError(
