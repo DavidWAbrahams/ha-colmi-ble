@@ -2170,6 +2170,13 @@ class _RingConnection:
             for char in service.characteristics
             if _is_sig_uuid(char.uuid, "2A4D") and "notify" in set(char.properties)
         ]
+        # Descriptor-bearing declarations first: the touch declaration is
+        # auth-gated and its 2908 read is the one that is expected to fail,
+        # and putting it last lets the answerable declarations (including
+        # the 04 01 touch declaration when the read succeeds) short-circuit
+        # before it. A declaration with no descriptors cannot be the touch
+        # one at all, so it is not worth a round-trip.
+        candidates.sort(key=lambda char: not char.descriptors)
         refused: list[BleakGATTCharacteristic] = []
         for char in candidates:
             if self.dead.is_set():
@@ -2250,6 +2257,11 @@ class _RingConnection:
         """
         if self._client is None:
             raise ColmiRingApiClientError("not connected")
+        if self.dead.is_set():
+            raise ColmiRingApiClientCommunicationError(
+                f"Link to Colmi ring {self._address} is gone before the"
+                " HID touch handshake"
+            )
         control_point = self._client.services.get_characteristic(
             HID_CONTROL_POINT_CHAR_UUID
         )
@@ -2275,6 +2287,10 @@ class _RingConnection:
                 )
                 raise ColmiRingApiClientCommunicationError(msg)
             await self._hid_write(control_point, payload)
+            # Let the ring process one control-point write before the next:
+            # back-to-back write-without-response frames can coalesce in
+            # the controller buffer and drop the second one silently.
+            await asyncio.sleep(HID_SETTLE_S)
         # The boot-protocol write is write-without-response, and a ring whose
         # HID subsystem has not finished coming up accepts it into the
         # controller's buffer and drops it silently - the CCCD write that
@@ -2326,6 +2342,11 @@ class _RingConnection:
         self, char: BleakGATTCharacteristic, payload: bytearray
     ) -> None:
         """One write to an HID characteristic, mapped to the client error."""
+        if self.dead.is_set():
+            raise ColmiRingApiClientCommunicationError(
+                f"Link to Colmi ring {self._address} is gone before the"
+                f" HID write to {char.uuid}#{char.handle}"
+            )
         assert self._client is not None
         props = set(char.properties)
         if "write" not in props and "write-without-response" not in props:
