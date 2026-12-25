@@ -2156,6 +2156,14 @@ class _RingConnection:
         """
         if self._client is None:
             raise ColmiRingApiClientError("not connected")
+        if self.dead.is_set():
+            # A dead link reads every descriptor as refused, which below
+            # would be reported as "refused on N declarations" instead of
+            # the link problem it is.
+            raise ColmiRingApiClientCommunicationError(
+                f"Link to Colmi ring {self._address} is gone before the"
+                " touch-report descriptor scan"
+            )
         candidates = [
             char
             for service in self._client.services
@@ -2164,6 +2172,11 @@ class _RingConnection:
         ]
         refused: list[BleakGATTCharacteristic] = []
         for char in candidates:
+            if self.dead.is_set():
+                raise ColmiRingApiClientCommunicationError(
+                    f"Link to Colmi ring {self._address} is gone during the"
+                    " touch-report descriptor scan"
+                )
             reference = await self._read_report_reference(char)
             LOGGER.debug(
                 "Colmi ring %s touch-report candidate handle %d (%s): 2908=%s",
@@ -2914,16 +2927,24 @@ class SharedLink:
             if not self._exclusive and not self._tx_lock.locked():
                 await self._tx_lock.acquire()
                 self._tx_holder = purpose
-                break
+                if self._exclusive:
+                    self._tx_holder = ""
+                    self._tx_lock.release()
+                    raise self._busy(purpose, "an exclusive session")
+                if conn.dead.is_set():
+                    # The link died while the lock was being claimed; the
+                    # fresh connection is taken on the next loop iteration,
+                    # still within the same wait budget.
+                    self._tx_holder = ""
+                    self._tx_lock.release()
+                    continue
+                return conn
             if time.monotonic() >= deadline:
                 holder = (
                     "an exclusive session" if self._exclusive else "another transaction"
                 )
                 raise self._busy(purpose, holder)
             await asyncio.sleep(self._LOCK_POLL_S)
-        if self._exclusive:
-            raise self._busy(purpose, "an exclusive session")
-        return conn
 
     @asynccontextmanager
     async def hold(
@@ -3027,6 +3048,16 @@ class SharedLink:
                     )
                     raise self._busy(purpose, holder)
                 await asyncio.sleep(self._LOCK_POLL_S)
+            # The check at the top of the loop was made before waiting for
+            # the lock; a peer drop in between would hand the gate a
+            # connection that is already dead.
+            if conn.dead.is_set():
+                self._tx_holder = ""
+                self._tx_lock.release()
+                raise ColmiRingApiClientCommunicationError(
+                    f"Link to Colmi ring {self._address} is gone"
+                    f" (this one is a {purpose})"
+                )
             if self._exclusive:
                 self._tx_holder = ""
                 self._tx_lock.release()
