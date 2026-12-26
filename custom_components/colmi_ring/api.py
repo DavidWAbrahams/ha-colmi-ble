@@ -2437,6 +2437,17 @@ class _RingConnection:
         The echo wait runs while the caller holds :meth:`SharedLink.gate`, which
         is what bounds its cost: on a ring that ignores the command, polls queue
         behind it for at most :data:`TOUCH_ECHO_TIMEOUT_S`.
+
+        After the echo, a ``3B 02 02`` touchWake frame is sent too, mirroring
+        R08-Access-Bridge's startup sequence. This is defensive only: touch
+        demonstrably works on a measured R08 without it, and no evidence shows
+        the wake frame changes anything. The suspicion behind it is that a
+        ring already in touch mode but asleep (its surface idles off on its
+        own schedule, independent of the sleep byte in the config frame)
+        might stay asleep through a bare config re-send, so waking it
+        explicitly on every arm can only help. The wake write is therefore
+        best-effort: its failure is logged and never demotes an arm that
+        already echoed.
         """
         packet = (
             r08.touch_config_packet(app_type, sleep_minutes)
@@ -2480,11 +2491,33 @@ class _RingConnection:
                 await asyncio.wait_for(echo.wait(), TOUCH_ECHO_TIMEOUT_S)
             except TimeoutError:
                 return "no-echo"
+            # Defensive wake (see the docstring): the config echo proves the
+            # ring took the enable, not that its surface is awake. Never let
+            # this demote the arm that just confirmed.
+            await self._wake_touch_surface(app_type)
         except ColmiRingApiClientError:
             return "unwritten"
         finally:
             self.remove_listener(r08.CMD_TOUCH_CONTROL, on_reply)
         return "armed"
+
+    async def _wake_touch_surface(self, app_type: int) -> None:
+        """Send ``3B 02 02 <appType> 01``; best-effort, never raises."""
+        wake = r08.touch_wake_packet(app_type)
+        LOGGER.debug(
+            "Colmi ring %s touch-wake packet (appType %d): %s",
+            self._address,
+            app_type,
+            wake.hex(" "),
+        )
+        try:
+            await self._send(wake)
+        except ColmiRingApiClientError:
+            LOGGER.debug(
+                "Could not wake touch surface on ring %s after arming"
+                " (touch still works without it)",
+                self._address,
+            )
 
     async def poll_real_time_reading(
         self, reading_type: real_time.RealTimeReading
