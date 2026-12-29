@@ -4,7 +4,7 @@ Integrate the Colmi line of smart rings with Home Assistant.
 Colmi rings (like the R02, R03, R06, R08, R09, R10, R12) can be found for under $20 on AliExpress.
 These can be distiguished because they use QRing as their phone app.
 It will read heart rate, blood oxygen levels, steps, and a few other derived metrics.
-It also supports gestures!
+It also supports gestures and room tracking!
 
 There is also partial support for some clones that are sold interchangeably on AliExpress, i.e. the Yucheng (YCBT) R20, R88, and R99 which use "Smarthealth" app. I've been burned by sellers mislabeling their product and wanted something to work for you in that case. They do not include gesture support.
 
@@ -121,6 +121,8 @@ recorder:
       - sensor.*_acceleration_?
       - sensor.*_vertical_angle
 ```
+# Room tracking
+The ring will automatically inherit the Home Assistant "area" of the nearest Bluetooth radio. If you place a few ESPHome BLE proxies around your home and assign each to an "area" in Home Assistant, Home Assistant will track your ring around the house too. This lets you create automations like "If I wave my hands in the bedroom, turn off the bedroom lights".
 
 # Omitted sensors
 
