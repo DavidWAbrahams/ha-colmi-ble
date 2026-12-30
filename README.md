@@ -8,6 +8,15 @@ It also supports gestures and room tracking!
 
 There is also partial support for some clones that are sold interchangeably on AliExpress, i.e. the Yucheng (YCBT) R20, R88, and R99 which use "Smarthealth" app. I've been burned by sellers mislabeling their product and wanted something to work for you in that case. They do not include gesture support.
 
+# Setup
+
+[![Open this repository in your Home Assistant Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=DavidWAbrahams&repository=ha-colmi-ble&category=integration)
+
+Install "Colmi Ring" from the Home Assistant Marketplace. On Home Assistant
+before 2026.11, install it from HACS instead (add this repository as a custom repository first).
+
+If for some reason autodiscovery doesn't work, try going to Settings -> Devices and Services -> Add Integration -> Colmi Ring
+
 # How?
 
 Home Assistant will periodically pull data from your ring via Bluetooth Low Energy. When you leave the house, metrics are stored on the ring and Home Assistant processes them automatically upon your return home.
@@ -15,6 +24,7 @@ Home Assistant will periodically pull data from your ring via Bluetooth Low Ener
 # Requirements
 
 Your home assistant device must have the ability to make active Bluetooth Low Energy (BLE) connections. It has been developed and tested with ESPHome bluetooth proxies in mind. They are very cheap to distribute around your house. ESPHome config:
+
 ```
 esp32_ble_tracker:
   scan_parameters:
@@ -36,23 +46,17 @@ Get a Colmi R02 or R03 if you are price sensitive, or R08 if you are a Home Assi
 | R06               |              ✅              |        ❌        | 1hz           | High water resistance for swimmers  | Bigger shell, less comfortable                                       |
 | R08               |              ✅              |        ✅        | 25hz          | Touch sensor (tap & swipe gestures) | Personal favorite for Home Assistant automation.                     |
 | R09               |              ✅              |        ✅        | 25hz          | Concave shape                       | I personally dislike the concave shape.                              |
-| R10               |              ✅              |        ✅        | ❌ freezes     | None (Assumed)                      | Supposedly identical to R09. Untested.                               |
-| R12               |              ✅              |        ✅        | ❌ freezes     | Small LCD screen                    | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
+| R10               |              ✅              |        ✅        | ❌ freezes    | None (Assumed)                      | Supposedly identical to R09. Untested.                               |
+| R12               |              ✅              |        ✅        | ❌ freezes    | Small LCD screen                    | Interesting idea, but the LCD screen isn't easily programmable AFAIK |
 | Yucheng R20/88/90 |              ✅              |        ✅        | ❌            | No gestures!                        | minimal support incase you get shipped a clone                       |
 
 Be VERY careful which listing you buy on AliExpress. Many listings are clones with poorly translated apps and no 3rd party support. Do not trust the model number alone. You want a listing that either explicitly says Colmi brand, or mentions the QRing app. (Check the user manual PDF. It will have a QR code for the app.) This integration is compatible with QRing, not JRing/RWFit clones. It MINIMALLY supports some SmartHealth clones.
 
-# Setup
-
-Install HACS. Add this repo to your Custom Repositories. Install "Colmi Ring" from the HACS list.
-
-If for some reason autodiscovery doesn't work, try going to Settings -> Devices and Services -> Add Integration -> Colmi Ring
-
 # Gestures
 
-| Switch           | What it does                                                                                                                                                                                   | What it costs                                                                                                                                                                                               |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                      | Small power draw. Turns itself off after a configurable timeout (default unlimited)                                                    |
+| Switch           | What it does                                                                                                                                                                                   | What it costs                                                                                                                                     |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Wave Detection` | Asks the ring to run its own on-device hand wave detector                                                                                                                                      | Small power draw. Turns itself off after a configurable timeout (default unlimited)                                                               |
 | `Motion Stream`  | Makes the ring stream raw accelerometer data continuously. The integration derives gestures from that stream (i.e. `Raised hand` - see below), and the raw values are published as sensors too | Draws heavy power and disables other sensors; turns itself off after a configurable number of minutes (30 by default, restarted on every gesture) |
 
 These are both behind switches to conserve battery power.
@@ -113,6 +117,7 @@ In the stock firmware, these messages are sent once per second. You can easily f
 from your browser that increases an R02 to 4 messages per second. See [R02_3.00.06_FasterRawValuesMOD.bin](https://github.com/atc1441/ATC_RF03_Ring/blob/main/R02_3.00.06_FasterRawValuesMOD.bin) which can be flashed using [ATC RF03 Ring OTA Flasher](https://atc1441.github.io/ATC_RF03_Writer.html). Then you may adjust this integration's "motion_sensor_update_s" setting to a lower value, like 0.25s, understanding that it will create a lot of data in your Home Assistant database.
 
 You may wish to exclude this data from your home assistant database, to reduce write wear. In your config.yaml that looks like
+
 ```yaml
 recorder:
   exclude:
