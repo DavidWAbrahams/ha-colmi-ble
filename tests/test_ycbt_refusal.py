@@ -83,7 +83,22 @@ class FakeRing:
         return []
 
 
-def _make_connection(ring: FakeRing, monitor_interval: int = 30):
+# The burst when no interval has been set: no monitor writes at all, so the
+# ring's own monitor switches/interval are left alone.
+INIT_BURST_OPS_NO_MONITORS = [
+    op
+    for op in INIT_BURST_OPS
+    if op
+    not in {
+        yc.SET_MONITOR_INTERVAL,
+        yc.SET_BLOOD_PRESSURE_MONITOR,
+        yc.SET_TEMPERATURE_MONITOR,
+        yc.ENABLE_BG_SPO2_MONITOR,
+    }
+]
+
+
+def _make_connection(ring: FakeRing, monitor_interval: int | None = 30):
     """A real _YcbtConnection whose transport is the FakeRing."""
     conn = ycbt_api._YcbtConnection(
         hass=None,
@@ -195,6 +210,21 @@ async def _scenario_not_bound() -> None:
         await client.async_set_monitor_interval(60)
 
 
+async def _scenario_no_interval_set() -> None:
+    """No user-set interval: the init burst writes no monitor settings."""
+    ring = FakeRing()
+    conn = _make_connection(ring, monitor_interval=None)
+    answered, refused = await conn.async_init()
+
+    assert refused == set(), refused
+    assert answered == set(INIT_BURST_OPS_NO_MONITORS), answered
+    assert [w.data_type for w in ring.writes] == INIT_BURST_OPS_NO_MONITORS
+
+    # The config-flow probe (a client with no interval set) agrees.
+    client = _make_client(conn)
+    await client.async_probe_family()
+
+
 async def _scenario_silent() -> None:
     """A ring that ignores YCBT frames is the wrong-family/comm case."""
     ring = FakeRing(silent=True)
@@ -225,15 +255,20 @@ class _FastAsyncio:
 @pytest.fixture
 def fast_asyncio() -> Iterator[None]:
     """Swap ycbt_api.asyncio for the no-sleep shim; always restore it."""
+    original = ycbt_api.asyncio
     ycbt_api.asyncio = _FastAsyncio()
     try:
         yield
     finally:
-        del ycbt_api.asyncio
+        ycbt_api.asyncio = original
 
 
 def _run(coro_fn: Callable[[], Coroutine[Any, Any, None]]) -> None:
     asyncio.run(coro_fn())
+
+
+def test_no_interval_set_writes_no_monitors(fast_asyncio: None) -> None:
+    _run(_scenario_no_interval_set)
 
 
 def test_r11m_per_command_refusal(fast_asyncio: None) -> None:

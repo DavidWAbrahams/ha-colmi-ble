@@ -101,9 +101,11 @@ class YcbtRingMonitorIntervalNumber(ColmiRingEntity, NumberEntity):
     Yucheng background-monitoring interval, backed by the entry options.
 
     The ring never reports its interval, so this entity is write-through:
-    the value comes from the options the integration applies on every
-    connect, and setting it writes the ring immediately *and* persists the
-    new value (which reloads the entry, so future connects agree).
+    setting it writes the ring immediately *and* persists the new value
+    (which reloads the entry, so future connects agree). Until the user
+    sets a value here, no interval is stored and the integration never
+    writes monitor settings to the ring; the displayed value is then just
+    the default the form would start from.
     """
 
     _attr_entity_registry_enabled_default = True

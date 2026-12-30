@@ -70,11 +70,10 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Sequence
+    from collections.abc import AsyncIterator, Callable
     from contextlib import AbstractAsyncContextManager
 
     from bleak.backends.characteristic import BleakGATTCharacteristic
-    from bleak.backends.descriptor import BleakGATTDescriptor
     from bleak.backends.device import BLEDevice
     from homeassistant.core import HomeAssistant
 
@@ -719,18 +718,9 @@ class _RingConnection:
         # byte. Used to account for what a stream session actually received, so
         # a stream on an unexpected command byte is not misread as silence.
         self.observer: Callable[[bytearray], None] | None = None
-        # Second tap, fired *before* the 16-byte length filter, so the dev-only
-        # debug probe (debug_probe.py) also sees frames the normal dispatch
-        # drops. Deliberately separate from ``observer``: a stream session may
-        # own that one while a probe captures alongside it.
-        self.raw_observer: Callable[[bytearray], None] | None = None
-        # Third tap, also above the length filter, but owned by a session rather
-        # than the probe. The R08's touch reports are 3-byte HID reports, so the
-        # 16-byte UART dispatch below cannot carry them: it would discard every
-        # gesture as "a packet of unexpected length". Fired for notifications of
-        # *any* length, because the ring has been observed multiplexing a 16-byte
-        # UART echo onto the touch report characteristic too - an observer must
-        # therefore check the length itself (see ``r08.TOUCH_REPORT_LEN``).
+        # Tap above the length filter, owned by a session rather than
+        # the dispatch below. The R08's touch reports are 3-byte HID
+        # reports, so the 16-byte UART dispatch cannot carry them.
         self.touch_observer: Callable[[bytearray], None] | None = None
         # Monotonic timestamp of the most recent motion packet (see
         # ``add_motion_timestamp``); used by the stream watchdog.
@@ -1063,19 +1053,14 @@ class _RingConnection:
         self.last_motion = time.monotonic()
 
     # ------------------------------------------------------------------
-    # Dev-only debug probe helpers (see debug_probe.py). These deliberately
-    # poke past the normal dispatch: the point of a probe is to see what the
-    # ring actually sends, not only what this transport knows how to parse.
-    # ------------------------------------------------------------------
-
     def debug_gatt_table(self) -> list[str]:
         """
-        One line per service and characteristic, for the probe log.
+        One line per service and characteristic, for the connect-failure log.
 
         Handles are included because they, not UUIDs, identify a declaration:
         a Bluetooth HID device publishes several characteristics under one UUID
-        (the R08 has four ``2a4d`` Reports), so a capture that names only UUIDs
-        cannot say which of them anything happened on.
+        (the R08 has four ``2a4d`` Reports), so a log naming only UUIDs cannot
+        say which of them anything happened on.
         """
         if self._client is None:
             return ["(no client)"]
@@ -1087,181 +1072,6 @@ class _RingConnection:
                 for char in service.characteristics
             )
         return lines
-
-    async def debug_subscribe_extras(
-        self,
-        on_notify: Callable[[BleakGATTCharacteristic, bytearray], None],
-    ) -> tuple[list[BleakGATTCharacteristic], list[BleakGATTCharacteristic]]:
-        """
-        Subscribe to every other notify/indicate characteristic we can find.
-
-        A probe hunting for an undocumented report (an R08 touch event, say)
-        must not assume it arrives on the UART TX characteristic. Each
-        characteristic is subscribed individually so one refusal (a firmware
-        that errors on a CCCD write) does not lose the rest.
-
-        Returns ``(subscribed, refused)`` *as characteristic objects* rather
-        than UUIDs. Addressing by object is what distinguishes this ring's four
-        Report declarations (``2a4d``, same UUID, different handles): addressed
-        by UUID, both a subscription and its unsubscribe mean "whichever
-        declaration the stack happens to find first", so the probe can end up
-        listening on a report that is not the one carrying events. Refusals are
-        returned rather than swallowed for the same reason - in a live capture
-        exactly one of the two notify-capable ``2a4d`` declarations refused the
-        CCCD write, and being able to retry that specific one (see
-        :meth:`debug_subscribe_specific`) is what separates "this device is
-        silent" from "the only report characteristic we could enable is silent".
-        """
-        assert self._client is not None
-        candidates = [
-            char
-            for service in self._client.services
-            for char in service.characteristics
-            # The UART TX characteristic is already dispatched through
-            # _handle_tx; anything else that can notify is fair game.
-            if char.uuid.upper() != UART_TX_CHAR_UUID
-            and {"notify", "indicate"} & set(char.properties)
-        ]
-        return await self.debug_subscribe_specific(candidates, on_notify)
-
-    async def debug_subscribe_specific(
-        self,
-        chars: Sequence[BleakGATTCharacteristic],
-        on_notify: Callable[[BleakGATTCharacteristic, bytearray], None],
-    ) -> tuple[list[BleakGATTCharacteristic], list[BleakGATTCharacteristic]]:
-        """
-        Subscribe to the given characteristics, one at a time.
-
-        Split out from :meth:`debug_subscribe_extras` so a probe can retry a
-        known set after changing the device's state: a peripheral may reject a
-        CCCD write while its input source is idle and accept the same write
-        once configured, so an early refusal is not necessarily a final one.
-        """
-        assert self._client is not None
-        subscribed: list[BleakGATTCharacteristic] = []
-        refused: list[BleakGATTCharacteristic] = []
-        for char in chars:
-            try:
-                await self._client.start_notify(char, on_notify)
-            except (TimeoutError, BleakError, OSError):
-                refused.append(char)
-                continue
-            subscribed.append(char)
-        return subscribed, refused
-
-    async def debug_unsubscribe_extras(
-        self,
-        chars: list[BleakGATTCharacteristic],
-    ) -> None:
-        """Best-effort undo of :meth:`debug_subscribe_extras`."""
-        if self._client is None:
-            return
-        for char in chars:
-            try:
-                await self._client.stop_notify(char)
-            except (TimeoutError, BleakError, OSError):
-                LOGGER.debug(
-                    "Probe could not unsubscribe %s (handle %d)",
-                    char.uuid,
-                    char.handle,
-                )
-
-    async def debug_send(self, frame: bytearray) -> None:
-        """Send one raw caller-built frame (the probe supplies the checksum)."""
-        await self._send(frame)
-
-    async def debug_write(self, uuid: str, data: bytearray) -> int:
-        """
-        Write one arbitrary characteristic by UUID, for the dev probe.
-
-        Two write styles exist in the wild and picking wrong is an instant
-        failure: the ring's UART RX characteristic is write-without-response,
-        while a Bluetooth HID Control Point (``2a4c``) is too, but other
-        characteristics insist on a response. Bleak does not reliably infer it
-        here, so the choice comes straight from the characteristic's own
-        advertised properties.
-
-        Returns the handle actually written, because a UUID can name more than
-        one declaration - this ring publishes four Report characteristics
-        (``2a4d``) - and then "which one did I just write" is the question the
-        capture turns on.
-        """
-        if self._client is None:
-            raise ColmiRingApiClientError("not connected")
-        char = self._client.services.get_characteristic(uuid)
-        if char is None:
-            raise ColmiRingApiClientError(f"no characteristic {uuid}")
-        props = set(char.properties)
-        if "write-without-response" in props:
-            response = False
-        elif "write" in props:
-            response = True
-        else:
-            raise ColmiRingApiClientError(f"{uuid} is not writable ({char.properties})")
-        await self._client.write_gatt_char(char, data, response=response)
-        return char.handle
-
-    async def debug_read(self, specifier: BleakGATTCharacteristic | int | str) -> bytes:
-        """
-        Read one characteristic, for the dev probe.
-
-        Some answers are descriptors of the protocol rather than traffic: the
-        Bluetooth HID Report Map (``2a4b``) says exactly how this ring's input
-        reports are laid out, which no amount of packet sniffing will tell you
-        if the device stays quiet during the capture.
-
-        Accepts a characteristic object or handle as well as a UUID, for the
-        same reason the subscription helpers do: duplicated UUIDs make "read
-        this by UUID" mean "read whichever declaration the stack found first".
-        """
-        assert self._client is not None
-        return bytes(await self._client.read_gatt_char(specifier))
-
-    def debug_readable_chars(self) -> list[BleakGATTCharacteristic]:
-        """
-        Every characteristic with a readable value, for the probe's dump.
-
-        Characteristics, not UUIDs: addressing by object is what distinguishes
-        the ring's four ``2a4d`` Report declarations from one another.
-        """
-        if self._client is None:
-            return []
-        return [
-            char
-            for service in self._client.services
-            for char in service.characteristics
-            if "read" in char.properties
-        ]
-
-    def debug_gatt_chars(self) -> list[BleakGATTCharacteristic]:
-        """Every characteristic on the link, for the dev probe's inspection."""
-        if self._client is None:
-            return []
-        return [
-            char
-            for service in self._client.services
-            for char in service.characteristics
-        ]
-
-    def debug_char_descriptors(
-        self,
-        char: BleakGATTCharacteristic,
-    ) -> list[BleakGATTDescriptor]:
-        """
-        A characteristic's descriptors, for the dev probe to name and read.
-
-        Descriptors are where a duplicated UUID stops being ambiguous: a
-        Bluetooth HID Report characteristic carries a Report Reference
-        (``2908``) holding its report ID and type (1 Input / 2 Output /
-        3 Feature), which is what says which of four ``2a4d`` declarations is
-        the input report, and therefore which one to listen to.
-        """
-        return list(char.descriptors)
-
-    async def debug_read_descriptor(self, descriptor: BleakGATTDescriptor) -> bytes:
-        """Read one descriptor, for the dev probe."""
-        assert self._client is not None
-        return bytes(await self._client.read_gatt_descriptor(descriptor.handle))
 
     async def close(self) -> None:
         """Disconnect the GATT link; safe to call twice or on a dead link."""
@@ -1280,12 +1090,10 @@ class _RingConnection:
         """
         Run the whole-packet taps, before any filtering of this packet.
 
-        Three of them, each fenced: a callback raising here would otherwise
+        Two of them, each fenced: a callback raising here would otherwise
         propagate out of the bleak notification callback and stop notifications
         for the whole link, so no tap may be allowed to kill the others.
 
-        - ``raw_observer`` is the debug probe's tap: it sees *every*
-          notification, including lengths this transport discards.
         - ``touch_observer`` is a session's tap, placed above the length gate
           because a 3-byte HID touch report must not be discarded as "a packet
           of unexpected length" before the session that asked for it sees it.
@@ -1294,11 +1102,6 @@ class _RingConnection:
           usable. The coordinator's throttle absorbs a stream's per-second
           flood.
         """
-        if self.raw_observer is not None:
-            try:
-                self.raw_observer(packet)
-            except Exception:  # noqa: BLE001
-                LOGGER.exception("Colmi ring raw packet observer raised")
         if self.touch_observer is not None:
             try:
                 self.touch_observer(packet)
@@ -3540,11 +3343,6 @@ class ColmiRingApiClient:
         connection owned by nobody in the meantime.
         """
         await self._link.close()
-
-    @property
-    def debug_link(self) -> SharedLink:
-        """The shared link, exposed for the dev-only debug probe service."""
-        return self._link
 
     @property
     def connected(self) -> bool:

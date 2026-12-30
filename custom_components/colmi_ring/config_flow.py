@@ -322,7 +322,12 @@ class ColmiRingOptionsFlowHandler(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            # Merge over the existing options: the form only carries its own
+            # fields, so passing user_input alone would drop options set
+            # elsewhere (ycbt_monitor_interval, backfill_on_reconnect).
+            return self.async_create_entry(
+                title="", data={**self.config_entry.options, **user_input}
+            )
 
         return self.async_show_form(
             step_id="init",

@@ -61,7 +61,6 @@ from .colmi_codec.ycbt import constants as yc
 from .colmi_codec.ycbt import packet as yc_pkt
 from .colmi_codec.ycbt import records as yc_rec
 from .const import (
-    DEFAULT_YCBT_MONITOR_INTERVAL,
     LOGGER,
     clamp_ycbt_monitor_interval,
 )
@@ -294,7 +293,7 @@ class _YcbtConnection:
         lock: asyncio.Lock | None = None,
         lock_wait_s: float = POLL_LOCK_WAIT_S,
         purpose: str = "poll",
-        monitor_interval_minutes: int = DEFAULT_YCBT_MONITOR_INTERVAL,
+        monitor_interval_minutes: int | None = None,
         on_seen: Callable[[], None] | None = None,
         on_busy: Callable[[bool], None] | None = None,
     ) -> None:
@@ -309,9 +308,17 @@ class _YcbtConnection:
         self._lock = lock
         self._lock_wait_s = lock_wait_s
         self._purpose = purpose
-        # Background monitoring interval the init burst (re-)applies, chosen
-        # by the owner from the entry options; see async_set_monitor_interval.
-        self._monitor_interval = clamp_ycbt_monitor_interval(monitor_interval_minutes)
+        # Background monitoring interval the init burst (re-)applies, or
+        # None when the user has never set one: the ring's own monitor
+        # settings (switches and interval) are not readable back, so
+        # writing a default would silently replace whatever the user set
+        # in the companion app. Only a user-set value is ever written;
+        # see async_set_monitor_interval.
+        self._monitor_interval = (
+            clamp_ycbt_monitor_interval(monitor_interval_minutes)
+            if monitor_interval_minutes is not None
+            else None
+        )
         self._locked = False
         self._client: BleakClient | None = None
         self._write_char: BleakGATTCharacteristic | None = None
@@ -639,15 +646,23 @@ class _YcbtConnection:
             self.clear_replies()
             packets = [
                 yc_pkt.setting_time(_now_local()),
-                # The four all-day monitors. Each takes {enable, interval};
-                # these are what make the ring record anything between
-                # syncs, so all four ride the one configured interval.
+                # The four all-day monitors, written only when the user has
+                # set an interval in Home Assistant (see
+                # async_set_monitor_interval). Each takes {enable, interval}
+                # and the ring has no read-back, so a default here would
+                # overwrite the user's own settings on every connect.
                 # (HRV, 0x0145, is skipped: its documented payload tail is
                 # unverified.)
-                yc_pkt.set_monitor_interval(self._monitor_interval),
-                yc_pkt.set_blood_pressure_monitor(self._monitor_interval),
-                yc_pkt.set_temperature_monitor(self._monitor_interval),
-                yc_pkt.set_blood_oxygen_monitor(self._monitor_interval),
+                *(
+                    [
+                        yc_pkt.set_monitor_interval(self._monitor_interval),
+                        yc_pkt.set_blood_pressure_monitor(self._monitor_interval),
+                        yc_pkt.set_temperature_monitor(self._monitor_interval),
+                        yc_pkt.set_blood_oxygen_monitor(self._monitor_interval),
+                    ]
+                    if self._monitor_interval is not None
+                    else []
+                ),
                 yc_pkt.enable_health_sensors(True),
                 yc_pkt.get_device_name(),
                 yc_pkt.get_device_info(),
@@ -690,7 +705,7 @@ class YcbtRingApiClient:
         self,
         hass: HomeAssistant,
         ring_address: str,
-        monitor_interval_minutes: int = DEFAULT_YCBT_MONITOR_INTERVAL,
+        monitor_interval_minutes: int | None = None,
         on_seen: Callable[[], None] | None = None,
         on_busy: Callable[[bool], None] | None = None,
     ) -> None:
@@ -707,8 +722,14 @@ class YcbtRingApiClient:
         self._ring_address = ring_address
         self._on_seen = on_seen
         self._on_busy = on_busy
-        # The number entity's current value, re-applied on every connect.
-        self._monitor_interval = clamp_ycbt_monitor_interval(monitor_interval_minutes)
+        # The number entity's current value, re-applied on every connect -
+        # but only when the user has set one. None leaves the ring's own
+        # monitor settings untouched (see _YcbtConnection.async_init).
+        self._monitor_interval = (
+            clamp_ycbt_monitor_interval(monitor_interval_minutes)
+            if monitor_interval_minutes is not None
+            else None
+        )
         # Every session to this ring goes through here (one central).
         self._lock = asyncio.Lock()
         # Per-history-stream high-water marks in the ring-clock domain
@@ -1084,7 +1105,9 @@ class YcbtRingApiClient:
                 )
                 raise ColmiRingApiClientCommunicationError(msg)
         # Keep our copy so later connects re-apply it even before the entry
-        # reload triggered by the options write lands.
+        # reload triggered by the options write lands. This is the only path
+        # that marks an interval as user-set, so it is the only path after
+        # which async_init writes monitor settings at all.
         self._monitor_interval = minutes
         return minutes
 
