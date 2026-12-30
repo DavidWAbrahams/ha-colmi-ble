@@ -207,11 +207,6 @@ def clamp_proximity_vote_margin(value: object) -> int:
 # statistics for old ranges); see plans/hr-backfill-plan.md.
 CONF_BACKFILL_ON_RECONNECT = "backfill_on_reconnect"
 
-# Experiment: send each Colmi poll group's commands as a burst and collect the
-# replies together instead of one serial request/reply per command. Off by
-# default; flip per entry to compare group timings (R08+ answer ~10s late).
-CONF_PIPELINE_POLL = "pipeline_poll"
-
 # --- Motion / gesture detection -------------------------------------------
 #
 # The gesture and touch events live entirely on the event entities (gesture

@@ -36,7 +36,6 @@
                     "gesture_hold_raised_s": "Raised hand gesture: hold your hand still and raised (Vertical Angle above ~70°) for this many seconds",
                     "gesture_hold_chop_s": "Hand chop gesture: hold raised (above ~70°) and then flat (below ~20°) for this many seconds each, with a rapid drop between",
                     "motion_stream_timeout": "Motion stream timeout minutes, to save battery (0 = unlimited)",
-                    "pipeline_poll": "Experimental: Parallel polling requests",
                     "wave_timeout": "Wave detection timeout minutes, to save battery (0 = unlimited)",
                     "motion_sensor_update_s": "Min seconds between accelerometer sensor updates, to save db space. 0 or decimals are allowed",
                     "vertical_flat_deg": "Angle calibration: raw angle that means flat (reported as 0°). Set 0 if a flat hand already reads ~0; raise it (20 max) if it reads high.",

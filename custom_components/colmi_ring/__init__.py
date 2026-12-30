@@ -25,7 +25,6 @@ from .const import (
     CONF_DEVICE_FAMILY,
     CONF_GESTURE_HOLD_FLIP_S,
     CONF_GESTURE_HOLD_STILL_S,
-    CONF_PIPELINE_POLL,
     CONF_WAVE_TIMEOUT,
     CONF_YCBT_MONITOR_INTERVAL,
     DOMAIN,
@@ -214,9 +213,6 @@ async def async_setup_entry(
             supports_realtime_motion=supports_realtime_motion_stream(
                 ring_model_name(hass, entry)
             ),
-            # Experiment: burst the poll groups instead of one serial
-            # request/reply per command (see api.pipeline_commands).
-            pipeline_poll=bool(entry.options.get(CONF_PIPELINE_POLL, False)),
             # Drives the Busy binary sensor: announced around every shared-link
             # transaction and exclusive lease.
             on_busy=coordinator.async_set_link_busy,

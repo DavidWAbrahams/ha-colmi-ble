@@ -657,14 +657,6 @@ class _RingConnection:
         # leak between users of the same link (see begin_transaction).
         self._handlers: dict[int, Callable[[bytearray], Any]] = {}
         self._queues: dict[int, asyncio.Queue] = {}
-        # When each command byte's parsed result was enqueued by ``_handle_tx``
-        # (monotonic). A waiter that finds its reply already queued cannot tell
-        # from the collection time when the ring actually sent it; this stamp
-        # is what lets ``pipeline_commands`` measure true per-command arrival
-        # latencies and distinguish a ring that batches replies from one that
-        # answers serially. For multi-packet logs the stamp is the completion
-        # packet's arrival (the parser returns None until the log is whole).
-        self._queue_arrived_at: dict[int, float] = {}
         # The big-data channel (de5bf72a/729) carries the per-day histories the
         # 16-byte command frame cannot fit (skin temperature, sleep, SpO2). Its
         # ``bc <type> ...`` frames arrive fragmented across notifications on the
@@ -1184,9 +1176,6 @@ class _RingConnection:
             return
         result = handler(packet)
         if result is not None:
-            # Stamp before enqueueing: a waiter may collect the result in the
-            # same loop turn, and the stamp must still say when it arrived.
-            self._queue_arrived_at[cmd] = time.monotonic()
             self._queues[cmd].put_nowait(result)
 
     def _log_unhandled_packet(self, cmd: int, packet: bytearray) -> None:
@@ -1337,150 +1326,6 @@ class _RingConnection:
             for waiter in (reply, dropped):
                 if not waiter.done():
                     waiter.cancel()
-
-    async def pipeline_commands(
-        self,
-        requests: list[tuple[bytearray, int]],
-        *,
-        short_reply: dict[int, float] | None = None,
-    ) -> dict[int, Any]:
-        """
-        Send several commands back-to-back, then await all replies together.
-
-        Experiment for the R08+ rings: measured over ESPHome proxies, they
-        answer each poll command ~9-10s after the request (see
-        :data:`REPLY_TIMEOUT`), so the serial request/reply poll burns one
-        timeout window per command. If the delay is instead a slow internal
-        tick that paces replies regardless of request spacing, a burst of N
-        commands collects all N answers inside a single window and the poll
-        groups shrink from N x 10s to ~10-15s. Returns parsed results keyed
-        by command byte; a command that did not answer before the shared
-        deadline is simply absent, which callers treat like a
-        :class:`ColmiRingApiClientError` on the serial path. ``short_reply``
-        gives selected commands (the capability bitmap, which some firmware
-        never answers) a tighter budget so they cannot eat the batch.
-        """
-        # Per-command send stamps: the burst is supposed to be (near-)instant,
-        # so the latencies below are measured from each command's own send,
-        # not just from the first one, to catch a ring that paces accepts.
-        burst_start = time.monotonic()
-        sent_at: dict[int, float] = {}
-        for req_packet, cmd in requests:
-            sent_at[cmd] = time.monotonic()
-            await self._send(req_packet)
-        burst_end = time.monotonic()
-        deadline = burst_start + REPLY_TIMEOUT
-        rx_before = self._rx_count
-        LOGGER.debug(
-            "Colmi ring %s pipeline burst (purpose=%s): sent %d command(s) "
-            "%s in %.3fs; collecting against one shared %.0fs deadline",
-            self._address,
-            self.purpose,
-            len(requests),
-            ", ".join(f"0x{cmd:02X}" for _packet, cmd in requests),
-            burst_end - burst_start,
-            REPLY_TIMEOUT,
-        )
-        results: dict[int, Any] = {}
-        arrivals: dict[int, float] = {}
-        dropped = asyncio.ensure_future(self.dead.wait())
-        try:
-            for _packet, cmd in requests:
-                if dropped.done():
-                    LOGGER.debug(
-                        "Colmi ring %s pipeline aborted: link dropped before "
-                        "collecting 0x%02X (purpose=%s)",
-                        self._address,
-                        cmd,
-                        self.purpose,
-                    )
-                    break
-                collect_start = time.monotonic()
-                cap = deadline
-                short = short_reply.get(cmd) if short_reply else None
-                if short is not None:
-                    cap = min(cap, collect_start + short)
-                remaining = max(cap - collect_start, 0.05)
-                waiter = asyncio.ensure_future(self._queues[cmd].get())
-                # FIRST_COMPLETED: ``dropped`` never completes on a live
-                # link, so the ALL_COMPLETED default burned the whole
-                # shared deadline on the first command of every burst.
-                done, _ = await asyncio.wait(
-                    {waiter, dropped},
-                    timeout=remaining,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if waiter in done and not waiter.cancelled():
-                    # True arrival, not collection time: the reply may have
-                    # landed while we were still waiting on an earlier command.
-                    arrived_at = self._queue_arrived_at.get(cmd, time.monotonic())
-                    arrivals[cmd] = arrived_at
-                    results[cmd] = waiter.result()
-                    LOGGER.debug(
-                        "Colmi ring %s pipeline 0x%02X answered: %.2fs after "
-                        "its send, %.2fs after burst start%s (purpose=%s)",
-                        self._address,
-                        cmd,
-                        arrived_at - sent_at[cmd],
-                        arrived_at - burst_start,
-                        " (already queued on collection)"
-                        if arrived_at < collect_start
-                        else "",
-                        self.purpose,
-                    )
-                else:
-                    LOGGER.debug(
-                        "Colmi ring %s pipeline 0x%02X no reply: waited %.2fs, "
-                        "%.2fs since its send%s; %d frame(s) arrived during "
-                        "the burst window (purpose=%s)",
-                        self._address,
-                        cmd,
-                        remaining,
-                        time.monotonic() - sent_at[cmd],
-                        f" (short_reply cap {short:.1f}s)" if short is not None else "",
-                        self._rx_count - rx_before,
-                        self.purpose,
-                    )
-                if not waiter.done():
-                    waiter.cancel()
-        finally:
-            if not dropped.done():
-                dropped.cancel()
-        total = time.monotonic() - burst_start
-        if arrivals:
-            first_cmd = min(arrivals, key=lambda c: arrivals[c])
-            last_cmd = max(arrivals, key=lambda c: arrivals[c])
-            spread = arrivals[last_cmd] - arrivals[first_cmd]
-            LOGGER.debug(
-                "Colmi ring %s pipeline summary (purpose=%s): %d/%d answered "
-                "in %.2fs total; arrivals 0x%s..0x%s spread %.2fs "
-                "(latencies since own send: %s). Arrivals clustered into a "
-                "spread well under REPLY_TIMEOUT mean the ring batches "
-                "replies to a burst; a spread comparable to one reply "
-                "latency per command means it answers serially.",
-                self._address,
-                self.purpose,
-                len(results),
-                len(requests),
-                total,
-                f"{first_cmd:02X}",
-                f"{last_cmd:02X}",
-                spread,
-                ", ".join(
-                    f"0x{cmd:02X}={arrivals[cmd] - sent_at[cmd]:.2f}s"
-                    for cmd in arrivals
-                ),
-            )
-        else:
-            LOGGER.debug(
-                "Colmi ring %s pipeline summary (purpose=%s): 0/%d answered "
-                "in %.2fs total",
-                self._address,
-                self.purpose,
-                len(requests),
-                total,
-            )
-        return results
 
     async def get_battery(self) -> battery.BatteryInfo:
         """Read the battery level + charging state."""
@@ -3212,7 +3057,6 @@ class ColmiRingApiClient:
         on_activity: Callable[[notifications.ActivityInfo], None] | None = None,
         on_new_data: Callable[[str], None] | None = None,
         supports_realtime_motion: bool = False,
-        pipeline_poll: bool = False,
         on_busy: Callable[[bool], None] | None = None,
     ) -> None:
         """
@@ -3242,10 +3086,6 @@ class ColmiRingApiClient:
         # or 69 06 04) bricks the ring. For these models, skip the stop
         # frames entirely and reboot immediately. See needs_reboot_on_motion_stop.
         self._needs_reboot_on_stop = needs_reboot_on_motion_stop(model_name)
-        # Experiment (per-entry option): send each poll group's commands as a
-        # burst and await the replies together, instead of one serial
-        # request/reply per command. See _RingConnection.pipeline_commands.
-        self._pipeline_poll = pipeline_poll
         # Every session to this ring goes through here. The firmware serves one
         # central, so this client keeps one shared connection and serialises
         # command exchanges on it (see :class:`SharedLink`); long-lived
@@ -3364,9 +3204,8 @@ class ColmiRingApiClient:
 
     async def async_get_data(  # noqa: PLR0911, PLR0915, PLR0912, C901
         # one straight-line poll of every capability; the length, branch count
-        # and complexity come from the per-query try/excepts and the
-        # pipeline-poll experiment branch, each guarding one independent
-        # feature. PLR0911 (return count) comes from the per-group yield points.
+        # and complexity come from the per-query try/excepts, each guarding
+        # one independent feature. PLR0911 (return count) comes from the
         self,
         include_previous_day: bool = False,
     ) -> dict[str, Any]:
@@ -3536,75 +3375,48 @@ class ColmiRingApiClient:
             return _yield_to_user("user transaction waiting")
         _group_start = time.monotonic()
         async with self._link.acquire("poll", POLL_LOCK_WAIT_S) as conn:
-            if self._pipeline_poll:
-                # Experiment: burst every group-1 command, then collect the
-                # replies against one shared deadline (see pipeline_commands).
-                reqs: list[tuple[bytearray, int]] = [
-                    (battery.BATTERY_PACKET, battery.CMD_BATTERY),
-                    (steps.read_steps_packet(0), steps.CMD_GET_STEP_SOMEDAY),
-                ]
-                # Set-time doubles as the capability bitmap query. Only send
-                # it when we don't have a cached capability dict yet; once we
-                # do, the ring's capabilities are a firmware property that
-                # never changes, so we skip the command on every subsequent
-                # poll and reuse the cache.
-                if self._capability_cache is None:
-                    reqs.append(
-                        (
-                            set_time_mod.set_time_packet(date_utils.now()),
-                            set_time_mod.CMD_SET_TIME,
-                        )
+            if reconcile_config:
+                try:
+                    settings = self._settings_cache = await conn.get_hr_log_settings()
+                except ColmiRingApiClientError:
+                    LOGGER.debug(
+                        "Colmi ring %s did not answer heart-rate settings query",
+                        self._ring_address,
                     )
-                if reconcile_config:
-                    reqs.insert(
-                        0,
-                        (
-                            hr_settings.READ_HEART_RATE_LOG_SETTINGS_PACKET,
-                            hr_settings.CMD_HEART_RATE_LOG_SETTINGS,
-                        ),
-                    )
-                res = await conn.pipeline_commands(
-                    reqs,
-                    short_reply={set_time_mod.CMD_SET_TIME: CAPABILITY_REPLY_TIMEOUT_S},
+            else:
+                settings = self._settings_cache
+
+            try:
+                battery_info = await conn.get_battery()
+                battery_level = battery_info.battery_level
+                battery_charging = battery_info.charging
+            except ColmiRingApiClientError:
+                LOGGER.debug(
+                    "Colmi ring %s did not answer battery query",
+                    self._ring_address,
                 )
-                if battery.CMD_BATTERY not in res:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer battery query",
-                        self._ring_address,
-                    )
-                if steps.CMD_GET_STEP_SOMEDAY not in res:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer steps query",
-                        self._ring_address,
-                    )
-                if reconcile_config:
-                    if hr_settings.CMD_HEART_RATE_LOG_SETTINGS in res:
-                        settings = self._settings_cache = res[
-                            hr_settings.CMD_HEART_RATE_LOG_SETTINGS
-                        ]
-                    else:
-                        LOGGER.debug(
-                            "Colmi ring %s did not answer heart-rate settings query",
-                            self._ring_address,
-                        )
-                else:
-                    settings = self._settings_cache
-                battery_info = res.get(battery.CMD_BATTERY)
-                if battery_info is not None:
-                    battery_level = battery_info.battery_level
-                    battery_charging = battery_info.charging
-                sport = res.get(steps.CMD_GET_STEP_SOMEDAY)
-                # Use cached capability bitmap if available; otherwise take
-                # the fresh reply and cache it for all subsequent polls.
-                caps = self._capability_cache
-                if caps is None:
-                    caps = res.get(set_time_mod.CMD_SET_TIME)
-                    if isinstance(caps, dict):
-                        self._capability_cache = caps
+
+            try:
+                # The ring logs sport detail in 15-min bins keyed to its own
+                # clock, which we just synced to UTC above, so ask for offset 0
+                # ("today"). Sum the bins for the day's total.
+                #
+                # The raw calorie field counts small calories (0.001 kcal).
+                # Verified empirically against the ring's accrual rate (the
+                # ring reports ACTIVE calories only, so sleep/sitting accrue
+                # almost nothing):
+                # - sleeping:      ~940 raw/hr  -> ~0.9 kcal/hr
+                # - sitting idle:  ~2,000 raw/hr -> ~2 kcal/hr
+                # - dressing + driving kids: ~81,000 raw/hr -> ~81 kcal/hr,
+                #   the rate that settles the divisor: /100 would claim an
+                #   impossible ~810 kcal/hr for that activity.
+                sport = await conn.get_steps(date_utils.start_of_day(date_utils.now()))
                 if isinstance(sport, list):
                     steps_total = sum(d.steps for d in sport)
                     distance_total = sum(d.distance for d in sport)
                     calories_total = round(sum(d.calories for d in sport) / 1000)
+                    # Keep the raw bins too so the backfill manager can insert
+                    # the per-bin history for time spent out of BLE range.
                     sport_bins = sorted(
                         (
                             (d.timestamp, d.steps, d.distance, d.calories / 1000)
@@ -3612,80 +3424,27 @@ class ColmiRingApiClient:
                         ),
                         key=lambda row: row[0],
                     )
+            except ColmiRingApiClientError:
+                LOGGER.debug(
+                    "Colmi ring %s did not answer steps query",
+                    self._ring_address,
+                )
+
+            # The ring indexes its heart-rate log by its *own* clock,
+            # and we request "today" in UTC. Sync first so the day we ask
+            # for matches the day the ring logs to; the reply doubles as
+            # the capability bitmap gating the history groups below.
+            # Use cached capability bitmap if available; otherwise take
+            # the fresh reply and cache it for all subsequent polls.
+            caps: dict[str, Any] | None
+            if self._capability_cache is not None:
+                caps = self._capability_cache
+                # Still sync the clock, but ignore the capability reply.
+                await conn.set_time(date_utils.now())
             else:
-                if reconcile_config:
-                    try:
-                        settings = (
-                            self._settings_cache
-                        ) = await conn.get_hr_log_settings()
-                    except ColmiRingApiClientError:
-                        LOGGER.debug(
-                            "Colmi ring %s did not answer heart-rate settings query",
-                            self._ring_address,
-                        )
-                else:
-                    settings = self._settings_cache
-
-                try:
-                    battery_info = await conn.get_battery()
-                    battery_level = battery_info.battery_level
-                    battery_charging = battery_info.charging
-                except ColmiRingApiClientError:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer battery query",
-                        self._ring_address,
-                    )
-
-                try:
-                    # The ring logs sport detail in 15-min bins keyed to its own
-                    # clock, which we just synced to UTC above, so ask for offset 0
-                    # ("today"). Sum the bins for the day's total.
-                    #
-                    # The raw calorie field counts small calories (0.001 kcal).
-                    # Verified empirically against the ring's accrual rate (the
-                    # ring reports ACTIVE calories only, so sleep/sitting accrue
-                    # almost nothing):
-                    # - sleeping:      ~940 raw/hr  -> ~0.9 kcal/hr
-                    # - sitting idle:  ~2,000 raw/hr -> ~2 kcal/hr
-                    # - dressing + driving kids: ~81,000 raw/hr -> ~81 kcal/hr,
-                    #   the rate that settles the divisor: /100 would claim an
-                    #   impossible ~810 kcal/hr for that activity.
-                    sport = await conn.get_steps(
-                        date_utils.start_of_day(date_utils.now())
-                    )
-                    if isinstance(sport, list):
-                        steps_total = sum(d.steps for d in sport)
-                        distance_total = sum(d.distance for d in sport)
-                        calories_total = round(sum(d.calories for d in sport) / 1000)
-                        # Keep the raw bins too so the backfill manager can insert
-                        # the per-bin history for time spent out of BLE range.
-                        sport_bins = sorted(
-                            (
-                                (d.timestamp, d.steps, d.distance, d.calories / 1000)
-                                for d in sport
-                            ),
-                            key=lambda row: row[0],
-                        )
-                except ColmiRingApiClientError:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer steps query",
-                        self._ring_address,
-                    )
-
-                # The ring indexes its heart-rate log by its *own* clock,
-                # and we request "today" in UTC. Sync first so the day we ask
-                # for matches the day the ring logs to; the reply doubles as
-                # the capability bitmap gating the history groups below.
-                # Use cached capability bitmap if available; otherwise take
-                # the fresh reply and cache it for all subsequent polls.
-                if self._capability_cache is not None:
-                    caps = self._capability_cache
-                    # Still sync the clock, but ignore the capability reply.
-                    await conn.set_time(date_utils.now())
-                else:
-                    caps = await conn.set_time(date_utils.now())
-                    if isinstance(caps, dict):
-                        self._capability_cache = caps
+                caps = await conn.set_time(date_utils.now())
+                if isinstance(caps, dict):
+                    self._capability_cache = caps
             if isinstance(caps, dict) and isinstance(caps.get("mSupportHrv"), bool):
                 supports_hrv = caps["mSupportHrv"]
             if isinstance(caps, dict) and isinstance(
@@ -3726,111 +3485,13 @@ class ColmiRingApiClient:
             # stays quiet on 0x15 only costs the heart-rate sensor until it
             # starts answering. The debug line below carries the evidence.
             log: Any = None
-            if self._pipeline_poll:
-                # Experiment: burst the HR log plus the monitoring-preference
-                # reads (the same set group 2 serialises below) and collect
-                # all answers in one window. The preference reads join only
-                # on a reconcile poll; otherwise the caches below are
-                # reported (see SETTINGS_RECONCILE_S).
-                # (No annotation: the same name is annotated in the group-1
-                # block above; a second annotation is a mypy no-redef error.)
-                reqs = [
-                    (
-                        hr.read_heart_rate_packet(
-                            date_utils.start_of_day(date_utils.now())
-                        ),
-                        hr.CMD_READ_HEART_RATE,
-                    ),
-                ]
-                if reconcile_config:
-                    if supports_hrv is not False:
-                        reqs.append(
-                            (
-                                hrv_history.read_hrv_pref_packet(),
-                                hrv_history.CMD_AUTO_HRV_PREF,
-                            )
-                        )
-                    if supports_temperature is not False:
-                        reqs.append(
-                            (
-                                temperature.read_temp_pref_packet(),
-                                temperature.CMD_AUTO_TEMP_PREF,
-                            )
-                        )
-                    if supports_blood_oxygen is not False:
-                        reqs.append(
-                            (spo2.read_spo2_pref_packet(), spo2.CMD_AUTO_SPO2_PREF)
-                        )
-                    if supports_stress is not False:
-                        reqs.append(
-                            (
-                                stress.read_stress_pref_packet(),
-                                stress.CMD_AUTO_STRESS_PREF,
-                            )
-                        )
-                res = await conn.pipeline_commands(reqs)
-                log = res.get(hr.CMD_READ_HEART_RATE)
-                if hr.CMD_READ_HEART_RATE not in res:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer heart-rate log query",
-                        self._ring_address,
-                    )
-                if reconcile_config:
-                    if supports_hrv is not False:
-                        if hrv_history.CMD_AUTO_HRV_PREF in res:
-                            hrv_monitoring = self._hrv_pref_cache = res[
-                                hrv_history.CMD_AUTO_HRV_PREF
-                            ]
-                        else:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer HRV preference query",
-                                self._ring_address,
-                            )
-                    if supports_temperature is not False:
-                        if temperature.CMD_AUTO_TEMP_PREF in res:
-                            temperature_monitoring = self._temp_pref_cache = res[
-                                temperature.CMD_AUTO_TEMP_PREF
-                            ]
-                        else:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer temperature preference"
-                                " query",
-                                self._ring_address,
-                            )
-                    if supports_blood_oxygen is not False:
-                        if spo2.CMD_AUTO_SPO2_PREF in res:
-                            spo2_monitoring = self._spo2_pref_cache = res[
-                                spo2.CMD_AUTO_SPO2_PREF
-                            ]
-                        else:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer blood-oxygen preference"
-                                " query",
-                                self._ring_address,
-                            )
-                    if supports_stress is not False:
-                        if stress.CMD_AUTO_STRESS_PREF in res:
-                            stress_monitoring = self._stress_pref_cache = res[
-                                stress.CMD_AUTO_STRESS_PREF
-                            ]
-                        else:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer stress preference query",
-                                self._ring_address,
-                            )
-                else:
-                    hrv_monitoring = self._hrv_pref_cache
-                    temperature_monitoring = self._temp_pref_cache
-                    spo2_monitoring = self._spo2_pref_cache
-                    stress_monitoring = self._stress_pref_cache
-            else:
-                try:
-                    log = await conn.get_heart_rate_log()
-                except ColmiRingApiClientError:
-                    LOGGER.debug(
-                        "Colmi ring %s did not answer heart-rate log query",
-                        self._ring_address,
-                    )
+            try:
+                log = await conn.get_heart_rate_log()
+            except ColmiRingApiClientError:
+                LOGGER.debug(
+                    "Colmi ring %s did not answer heart-rate log query",
+                    self._ring_address,
+                )
             if isinstance(log, hr.HeartRateLog):
                 (
                     heart_rate,
@@ -3839,74 +3500,72 @@ class ColmiRingApiClient:
                     hr_zero_reading,
                 ) = _hr_log_fragment(log, settings)
 
-            if not self._pipeline_poll:
-                if reconcile_config:
-                    # Ask the ring whether all-day HRV monitoring is on, so the
-                    # HRV Monitoring switch shows the ring's real state and an
-                    # empty 0x39 history is explainable from the device page.
-                    # Rings whose capability bit rules out HRV are never asked
-                    # (a 0x38 there would just sit out the reply timeout).
-                    if supports_hrv is not False:
-                        try:
-                            hrv_monitoring = (
-                                self._hrv_pref_cache
-                            ) = await conn.get_hrv_pref()
-                        except ColmiRingApiClientError:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer HRV preference query",
-                                self._ring_address,
-                            )
+            if reconcile_config:
+                # Ask the ring whether all-day HRV monitoring is on, so the
+                # HRV Monitoring switch shows the ring's real state and an
+                # empty 0x39 history is explainable from the device page.
+                # Rings whose capability bit rules out HRV are never asked
+                # (a 0x38 there would just sit out the reply timeout).
+                if supports_hrv is not False:
+                    try:
+                        hrv_monitoring = (
+                            self._hrv_pref_cache
+                        ) = await conn.get_hrv_pref()
+                    except ColmiRingApiClientError:
+                        LOGGER.debug(
+                            "Colmi ring %s did not answer HRV preference query",
+                            self._ring_address,
+                        )
 
-                    # And likewise for skin temperature (0x3A): its state drives
-                    # the Monitor Temperature switch and explains an empty 0x25
-                    # history. Rings whose capability bit rules out temperature
-                    # are never asked.
-                    if supports_temperature is not False:
-                        try:
-                            temperature_monitoring = (
-                                self._temp_pref_cache
-                            ) = await conn.get_temp_pref()
-                        except ColmiRingApiClientError:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer temperature"
-                                " preference query",
-                                self._ring_address,
-                            )
+                # And likewise for skin temperature (0x3A): its state drives
+                # the Monitor Temperature switch and explains an empty 0x25
+                # history. Rings whose capability bit rules out temperature
+                # are never asked.
+                if supports_temperature is not False:
+                    try:
+                        temperature_monitoring = (
+                            self._temp_pref_cache
+                        ) = await conn.get_temp_pref()
+                    except ColmiRingApiClientError:
+                        LOGGER.debug(
+                            "Colmi ring %s did not answer temperature preference query",
+                            self._ring_address,
+                        )
 
-                    # And for blood oxygen (0x2C): its state drives the Monitor
-                    # SpO2 switch and explains an empty SpO2 history. Rings whose
-                    # capability bit rules out blood oxygen are never asked.
-                    if supports_blood_oxygen is not False:
-                        try:
-                            spo2_monitoring = (
-                                self._spo2_pref_cache
-                            ) = await conn.get_spo2_pref()
-                        except ColmiRingApiClientError:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer blood-oxygen"
-                                " preference query",
-                                self._ring_address,
-                            )
+                # And for blood oxygen (0x2C): its state drives the Monitor
+                # SpO2 switch and explains an empty SpO2 history. Rings whose
+                # capability bit rules out blood oxygen are never asked.
+                if supports_blood_oxygen is not False:
+                    try:
+                        spo2_monitoring = (
+                            self._spo2_pref_cache
+                        ) = await conn.get_spo2_pref()
+                    except ColmiRingApiClientError:
+                        LOGGER.debug(
+                            "Colmi ring %s did not answer blood-oxygen"
+                            " preference query",
+                            self._ring_address,
+                        )
 
-                    # And for stress (0x36): its state drives the Monitor
-                    # Stress switch and explains an empty 0x37 history; the
-                    # poll also gates the stress read on it (group 3a). Rings
-                    # whose capability bit rules out stress are never asked.
-                    if supports_stress is not False:
-                        try:
-                            stress_monitoring = (
-                                self._stress_pref_cache
-                            ) = await conn.get_stress_pref()
-                        except ColmiRingApiClientError:
-                            LOGGER.debug(
-                                "Colmi ring %s did not answer stress preference query",
-                                self._ring_address,
-                            )
-                else:
-                    hrv_monitoring = self._hrv_pref_cache
-                    temperature_monitoring = self._temp_pref_cache
-                    spo2_monitoring = self._spo2_pref_cache
-                    stress_monitoring = self._stress_pref_cache
+                # And for stress (0x36): its state drives the Monitor
+                # Stress switch and explains an empty 0x37 history; the
+                # poll also gates the stress read on it (group 3a). Rings
+                # whose capability bit rules out stress are never asked.
+                if supports_stress is not False:
+                    try:
+                        stress_monitoring = (
+                            self._stress_pref_cache
+                        ) = await conn.get_stress_pref()
+                    except ColmiRingApiClientError:
+                        LOGGER.debug(
+                            "Colmi ring %s did not answer stress preference query",
+                            self._ring_address,
+                        )
+            else:
+                hrv_monitoring = self._hrv_pref_cache
+                temperature_monitoring = self._temp_pref_cache
+                spo2_monitoring = self._spo2_pref_cache
+                stress_monitoring = self._stress_pref_cache
 
         # A reconcile whose config commands got any answer at all restarts the
         # SETTINGS_RECONCILE_S window; one where every config command stayed
