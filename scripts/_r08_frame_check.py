@@ -1,9 +1,9 @@
-"""Print the R08 touch frames the dev probe sends, with their checksums.
+"""Print the R08 touch frames, with their checksums.
 
 Run: python scripts/_r08_frame_check.py
 
-Keeps the hex we paste into ``colmi_ring.debug_packet_probe`` honest: the
-frames follow the Access Bridge recipe (16 bytes, opcode in byte 0, payload
+Keeps the frame hex honest: the frames follow the Access Bridge recipe
+(16 bytes, opcode in byte 0, payload
 1..14, byte 15 = sum(bytes 0..14) & 0xFF) and are built with the same
 ``make_packet`` the integration uses.
 """

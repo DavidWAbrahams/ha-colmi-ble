@@ -7,7 +7,6 @@ https://github.com/ludeeus/integration_blueprint
 
 from __future__ import annotations
 
-import functools
 from datetime import timedelta
 from typing import TYPE_CHECKING, cast
 
@@ -38,7 +37,6 @@ from .const import (
 )
 from .coordinator import ColmiRingDataUpdateCoordinator
 from .data import ColmiRingData
-from .debug_probe import cancel_probe, register_probe_service, remove_probe_service
 from .legacy_triggers import async_check_legacy_triggers
 from .motion_manager import MotionManager
 from .ring_identity import (
@@ -179,11 +177,15 @@ async def async_setup_entry(
             # Drives the Busy binary sensor: announced as each session
             # claims/releases the ring's single link.
             on_busy=coordinator.async_set_link_busy,
-            # The ring's monitoring interval is not readable back, so the
-            # options value is the source of truth the init burst re-applies
-            # on every connect (see the number platform's ycbt entity).
-            monitor_interval_minutes=clamp_ycbt_monitor_interval(
-                entry.options.get(CONF_YCBT_MONITOR_INTERVAL)
+            # The ring's monitoring interval is not readable back, so when
+            # the user has set one in the number entity, the options value
+            # is the source of truth the init burst re-applies on every
+            # connect. When it is absent, pass None so the burst leaves the
+            # ring's own monitor settings alone.
+            monitor_interval_minutes=(
+                clamp_ycbt_monitor_interval(entry.options[CONF_YCBT_MONITOR_INTERVAL])
+                if CONF_YCBT_MONITOR_INTERVAL in entry.options
+                else None
             ),
             on_seen=coordinator.async_note_ring_seen,
         )
@@ -306,13 +308,6 @@ async def async_setup_entry(
         "colmi_ring_first_poll",
     )
 
-    # Dev-only raw-packet capture service (see debug_probe.py), shown in
-    # Developer Actions as colmi_ring.debug_packet_probe. Registered per
-    # entry and reference counted, so one entry unloading keeps the service
-    # for the others.
-    register_probe_service(hass)
-    entry.async_on_unload(functools.partial(remove_probe_service, hass))
-
     # Flag automations that still trigger on the bus events the 0.4.0 clean
     # break removed: HA cannot validate those, so without this they would fail
     # silently. Non-persistent, deduped by the issue registry, and re-checked
@@ -330,9 +325,6 @@ async def async_unload_entry(
     entry: ColmiRingConfigEntry,
 ) -> bool:
     """Handle removal of an entry."""
-    # A running dev probe holds the link and has polling paused; end it
-    # before anything else goes away so its cleanup sees a live coordinator.
-    await cancel_probe(entry.entry_id)
     # Close a live stream before its entities disappear, and before the
     # coordinator stops: otherwise the stream task is left holding a connection
     # nobody owns any more.

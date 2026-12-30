@@ -122,16 +122,9 @@ class ColmiRingBlinkButton(ColmiRingEntity, ButtonEntity):
             f"{coordinator.config_entry.entry_id}_{entity_description.key}"
         )
 
-    def press(self) -> None:
-        """Press the button."""
-        # Checked here, not in async_press: these buttons fire their work in the
-        # background, so raising from the task would only ever reach the log
-        # instead of the UI.
-        self._assert_ring_free()
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Press the button."""
+        self._assert_ring_free()
         await self._colmi_client().async_blink_twice()
 
 
@@ -150,13 +143,9 @@ class ColmiRingRebootButton(ColmiRingEntity, ButtonEntity):
             f"{coordinator.config_entry.entry_id}_{entity_description.key}"
         )
 
-    def press(self) -> None:
-        """Press the button."""
-        self._assert_ring_free()
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Press the button."""
+        self._assert_ring_free()
         await self._colmi_client().async_reboot()
 
 
@@ -194,14 +183,10 @@ class ColmiRingSpo2Button(ColmiRingEntity, ButtonEntity):
             and (motion is None or not motion.holds_link)
         )
 
-    def press(self) -> None:
-        """Press the button (measurement takes ~30s; run it in the background)."""
-        self._assert_ring_free()
-        self._begin_measurement(self._measure_name)
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Take an on-demand SpO2 reading and publish it to the sensor."""
+        self._assert_ring_free()
+        self._begin_measurement(self._measure_name)
         client = self.coordinator.config_entry.runtime_data.client
         try:
             reading = await client.async_take_spo2()
@@ -246,14 +231,10 @@ class ColmiRingHeartRateButton(ColmiRingEntity, ButtonEntity):
             and (motion is None or not motion.holds_link)
         )
 
-    def press(self) -> None:
-        """Press the button (measurement takes ~30s; run it in the background)."""
-        self._assert_ring_free()
-        self._begin_measurement(self._measure_name)
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Take an on-demand live HR reading and publish it to the sensor."""
+        self._assert_ring_free()
+        self._begin_measurement(self._measure_name)
         client = self.coordinator.config_entry.runtime_data.client
         try:
             reading = await client.async_take_heart_rate()
@@ -307,14 +288,10 @@ class ColmiRingHrvButton(ColmiRingEntity, ButtonEntity):
             and (self.coordinator.data or {}).get("supports_hrv") is not False
         )
 
-    def press(self) -> None:
-        """Press the button (measurement takes ~30s; run it in the background)."""
-        self._assert_ring_free()
-        self._begin_measurement(self._measure_name)
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Take an on-demand HRV reading and publish it to the sensor."""
+        self._assert_ring_free()
+        self._begin_measurement(self._measure_name)
         client = self._colmi_client()
         try:
             reading = await client.async_take_hrv()
@@ -354,14 +331,10 @@ class ColmiRingTemperatureButton(ColmiRingEntity, ButtonEntity):
         """Greyed out while another measurement is running."""
         return super().available and self.coordinator.ring_busy is None
 
-    def press(self) -> None:
-        """Press the button (measurement takes up to a minute; background it)."""
-        self._assert_ring_free()
-        self._begin_measurement(self._measure_name)
-        self.hass.async_create_task(self.async_press())
-
     async def async_press(self) -> None:
         """Take an on-demand skin-temperature reading and publish it."""
+        self._assert_ring_free()
+        self._begin_measurement(self._measure_name)
         client = self._ycbt_client()
         try:
             reading = await client.async_take_temperature()
